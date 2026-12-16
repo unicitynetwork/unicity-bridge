@@ -127,6 +127,7 @@ pub fn build_b1_direct_bridge_fixture() -> B1Fixture {
     let lock_refs = vec![SourceLockRef {
         nonce: obligation.nonce,
         digest: obligation.digest,
+        gross_amount: leaf.amount,
     }];
     let leaves = vec![leaf];
     let public_values = PublicValues {
@@ -268,6 +269,7 @@ pub fn build_settlement_fixture_continued(
     let lock_refs = vec![SourceLockRef {
         nonce: obligation.nonce,
         digest: obligation.digest,
+        gross_amount: leaf.amount,
     }];
     let leaves = vec![leaf];
     let public_values = PublicValues {
@@ -387,6 +389,7 @@ fn build_direct_burn(
     let lock_ref = SourceLockRef {
         nonce: obligation.nonce,
         digest: obligation.digest,
+        gross_amount: leaf.amount,
     };
     (token, anchor, leaf, lock_ref)
 }
@@ -756,6 +759,7 @@ fn leaf_and_lock_ref(
     let lock_ref = SourceLockRef {
         nonce: obligation.nonce,
         digest: obligation.digest,
+        gross_amount: leaf.amount,
     };
     (leaf, lock_ref)
 }
@@ -835,17 +839,20 @@ fn build_subtree(
 }
 
 pub fn build_split_bridge_fixture() -> SplitFixture {
+    split_fixture_for_output(0, bridge_return_core::u256_from_u64(7))
+}
+
+fn split_fixture_for_output(index: usize, nonce: [u8; 32]) -> SplitFixture {
     let config = core_config();
     let source_amount = 1_000_000;
     let output_amount = 600_000;
-    let nonce = 7;
     let owner = signer(0x22);
     let output_owner = signer(0x33);
     let change_owner = signer(0x44);
     let node = signer(0x11);
     let trust_base = trust_base(&node);
 
-    let source_mint = bridge_mint_with_salt(&config, &owner, source_amount, nonce, [0x42; 32]);
+    let source_mint = bridge_mint_with_nonce(&config, &owner, source_amount, nonce, [0x42; 32]);
     let source_token_for_split = token_with_single_mint(&source_mint, &node);
     let output_assets = PaymentAssetCollection::create([Asset::new(
         AssetId::new(config.coin_id.to_vec()),
@@ -865,7 +872,12 @@ pub fn build_split_bridge_fixture() -> SplitFixture {
         ],
         [0x55; 32],
     );
-    let split_output = &split.tokens[0];
+    let split_output = &split.tokens[index];
+    let (output_owner, output_amount) = if index == 0 {
+        (output_owner, output_amount)
+    } else {
+        (change_owner, source_amount - output_amount)
+    };
 
     let source_mint_state_id = unicity_token::api::StateId::derive(
         source_mint.lock_script(),
@@ -1013,6 +1025,7 @@ pub fn build_split_bridge_fixture() -> SplitFixture {
     let lock_refs = vec![SourceLockRef {
         nonce: obligation.nonce,
         digest: obligation.digest,
+        gross_amount: leaf.amount,
     }];
     let leaves = vec![leaf];
     let public_values = PublicValues {
@@ -1047,6 +1060,34 @@ pub fn build_split_bridge_fixture() -> SplitFixture {
         anchor_certificate: anchor,
         accumulator_witnesses,
     }
+}
+
+/// Two genuine children of one certified split, each with its own terminal burn.
+pub fn build_split_siblings_fixture() -> [GuestInput; 2] {
+    let mut nonce = [0; 32];
+    nonce[23] = 1;
+    [split_fixture_for_output(0, nonce).input, split_fixture_for_output(1, nonce).input]
+}
+
+pub fn split_siblings_batch() -> GuestInput {
+    let [mut left, right] = build_split_siblings_fixture();
+    left.return_leaves.extend(right.return_leaves);
+    left.witness.bridge_burns.extend(right.witness.bridge_burns);
+    left.sorted_lock_refs.extend(right.sorted_lock_refs);
+    left.sorted_lock_refs = bridge_return_core::group_lock_refs(left.sorted_lock_refs).unwrap();
+    let nullifiers = left.return_leaves.iter().map(|leaf| leaf.nullifier).collect::<Vec<_>>();
+    let (witnesses, root) = ordered_insert_witnesses(&NullifierTree::new(), &nullifiers).unwrap();
+    left.witness.accumulator_witnesses = witnesses;
+    left.public_values.spent_root_new = root;
+    left.public_values.batch_size = 2;
+    left.public_values.total_amount = sum_amounts(&left.return_leaves);
+    left.public_values.return_root = return_root(&left.return_leaves);
+    left.public_values.lock_ref_root = lock_ref_root(&left.sorted_lock_refs).unwrap();
+    left
+}
+
+pub fn split_siblings_fixture_json(input: &GuestInput) -> serde_json::Value {
+    multi_burn_fixture_json("Two certified sibling burns, one source lock, one gross settlement group", input)
 }
 
 /// Emit the B=2 batch as a multi-burn token vector. Unlike the single-burn
@@ -1173,7 +1214,13 @@ fn sdk_config(config: &BridgeConfig) -> SdkBridgeConfig {
     }
 }
 
-fn lock_justification(config: &BridgeConfig, amount: u64, nonce: u64) -> Vec<u8> {
+fn lock_justification(config: &BridgeConfig, amount: u64, nonce: [u8; 32]) -> Vec<u8> {
+    let first = nonce.iter().position(|byte| *byte != 0).unwrap_or(32);
+    let nonce_cbor = if first >= 24 {
+        encode_uint(u64::from_be_bytes(nonce[24..].try_into().unwrap()))
+    } else {
+        encode_tag(2, &encode_byte_string(&nonce[first..]))
+    };
     encode_tag(
         TRON_USDT_LOCK_JUSTIFICATION_TAG,
         &encode_array(&[
@@ -1184,7 +1231,7 @@ fn lock_justification(config: &BridgeConfig, amount: u64, nonce: u64) -> Vec<u8>
             &encode_byte_string(&[0x77; 32]),
             &encode_uint(3),
             &encode_uint(amount),
-            &encode_uint(nonce),
+            &nonce_cbor,
         ]),
     )
 }
@@ -1203,6 +1250,16 @@ fn bridge_mint_with_salt(
     owner: &Secp256k1Signer,
     amount: u64,
     nonce: u64,
+    salt: [u8; 32],
+) -> MintTransaction {
+    bridge_mint_with_nonce(config, owner, amount, bridge_return_core::u256_from_u64(nonce), salt)
+}
+
+fn bridge_mint_with_nonce(
+    config: &BridgeConfig,
+    owner: &Secp256k1Signer,
+    amount: u64,
+    nonce: [u8; 32],
     salt: [u8; 32],
 ) -> MintTransaction {
     let assets = PaymentAssetCollection::create([Asset::new(
@@ -1507,6 +1564,7 @@ fn lock_ref_json(lock_ref: &SourceLockRef) -> serde_json::Value {
     json!({
         "nonce": hex0(&lock_ref.nonce),
         "digest": hex0(&lock_ref.digest),
+        "gross_amount": hex0(&lock_ref.gross_amount),
     })
 }
 

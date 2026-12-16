@@ -50,6 +50,19 @@ pub fn load_intake(config: &config::ServiceConfig) -> Result<Arc<EnvelopeIntake>
     let tb_json = std::fs::read_to_string(tb).map_err(|e| format!("read {tb:?}: {e}"))?;
     let intake = EnvelopeIntake::from_json(&dep_json, &tb_json, config.justification_tag)
         .map_err(|e| format!("intake init: {e}"))?;
+    let record: serde_json::Value =
+        serde_json::from_str(&dep_json).map_err(|e| format!("deployment record: {e}"))?;
+    let fields = record.get("config").unwrap_or(&record);
+    let pinned = fields["config_hash"].as_str().and_then(store::parse_hex32);
+    if pinned != Some(intake.config_hash())
+        || config
+            .config_hash
+            .is_some_and(|hash| hash != intake.config_hash())
+    {
+        return Err(
+            "deployment config_hash must match the grouped-settlement configuration".into(),
+        );
+    }
     Ok(Arc::new(intake))
 }
 

@@ -706,3 +706,28 @@ fn the_intake_refuses_a_trust_base_the_deployment_does_not_pin() {
     };
     assert!(err.to_string().contains("pins"), "{err}");
 }
+
+#[test]
+fn runtime_requires_a_pinned_grouped_settlement_deployment() {
+    use bridge_return_service::load_intake;
+    let legacy = include_str!("../../../../deployments/sepolia/sepolia-usdc.json");
+    let trust_base = include_str!("../../../../bft-trustbase.testnet2.json");
+    let intake = EnvelopeIntake::from_json(legacy, trust_base, 1_330_002).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let deployment = dir.path().join("deployment.json");
+    let trust = dir.path().join("trust-base.json");
+    std::fs::write(&deployment, legacy).unwrap();
+    std::fs::write(&trust, trust_base).unwrap();
+    let config = ServiceConfig {
+        deployment_config_path: Some(deployment.clone()),
+        trust_base_path: Some(trust),
+        ..ServiceConfig::default()
+    };
+    assert!(matches!(load_intake(&config), Err(message) if message.contains("config_hash")));
+
+    let mut fresh: serde_json::Value = serde_json::from_str(legacy).unwrap();
+    fresh["config"]["config_hash"] =
+        serde_json::json!(format!("0x{}", hex::encode(intake.config_hash())));
+    std::fs::write(&deployment, serde_json::to_string(&fresh).unwrap()).unwrap();
+    assert!(load_intake(&config).is_ok());
+}

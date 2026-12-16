@@ -672,7 +672,7 @@ mod tests {
         }
     }
 
-    fn accepted(id: &str, nullifier_byte: u8, nonce: u64, at_ms: u128) -> Event {
+    fn accepted(id: &str, nullifier_byte: u8, _nonce: u64, at_ms: u128) -> Event {
         let nullifier = [nullifier_byte; 32];
         let public_values = PublicValues {
             domain_tag: [0; 32],
@@ -689,7 +689,6 @@ mod tests {
             burn: Burn {
                 id: id.to_string(),
                 trust_base_hash: hex32(&[1; 32]),
-                lock_nonces: vec![bridge_return_core::u256_from_u64(nonce)],
                 leaf: leaf(nullifier),
                 wire_input: vec![nullifier_byte; 8],
             },

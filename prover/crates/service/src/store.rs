@@ -79,6 +79,7 @@ pub struct LeafHex {
 pub struct LockRefHex {
     pub nonce: String,
     pub digest: String,
+    pub gross_amount: String,
 }
 
 impl From<ReturnLeaf> for LeafHex {
@@ -103,6 +104,7 @@ impl From<SourceLockRef> for LockRefHex {
                 format!("0x{}", if minimal.is_empty() { "0" } else { minimal })
             },
             digest: hex32(&r.digest),
+            gross_amount: hex32(&r.gross_amount),
         }
     }
 }

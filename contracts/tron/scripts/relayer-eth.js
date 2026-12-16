@@ -152,7 +152,7 @@ async function settle(
   { provider, sender, until = Infinity, pollMs = RECEIPT_POLL_MS, retry = RPC_RETRY, onSigned = () => {} } = {},
 ) {
   const leaves = (bundle.leaves || []).map(leafTuple);
-  const lockRefs = (bundle.lockRefs || []).map((r) => [BigInt(r.nonce), r.digest]);
+  const lockRefs = (bundle.lockRefs || []).map((r) => [BigInt(r.nonce), r.digest, BigInt(r.grossAmount)]);
   const signer = vault.runner;
   let signed;
   try {

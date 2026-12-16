@@ -75,9 +75,9 @@ async function main() {
     const coder = ethers.AbiCoder.defaultAbiCoder();
     const L = SETTLE.leaf;
     const leaf = [L.nullifier, L.recipient, BigInt(L.amount), L.fee_recipient, BigInt(L.fee_amount), BigInt(L.deadline)];
-    const lockRef = [BigInt(SETTLE.lock_ref.nonce), SETTLE.lock_ref.digest];
-    const funcSig = "fulfillBatch(bytes,bytes,(bytes32,address,uint256,address,uint256,uint64)[],(uint256,bytes32)[])";
-    const rawParameter = coder.encode(["bytes", "bytes", "tuple(bytes32,address,uint256,address,uint256,uint64)[]", "tuple(uint256,bytes32)[]"], [bundle.public_values, bundle.proof_bytes, [leaf], [lockRef]]).slice(2);
+    const lockRef = [BigInt(SETTLE.lock_ref.nonce), SETTLE.lock_ref.digest, BigInt(SETTLE.lock_ref.gross_amount)];
+    const funcSig = "fulfillBatch(bytes,bytes,(bytes32,address,uint256,address,uint256,uint64)[],(uint256,bytes32,uint256)[])";
+    const rawParameter = coder.encode(["bytes", "bytes", "tuple(bytes32,address,uint256,address,uint256,uint64)[]", "tuple(uint256,bytes32,uint256)[]"], [bundle.public_values, bundle.proof_bytes, [leaf], [lockRef]]).slice(2);
     const balBefore = BigInt((await asset.balanceOf(meHex).call()).toString());
     const built = await tw.transactionBuilder.triggerSmartContract(vaultHex, funcSig, { feeLimit: 1_000_000_000, rawParameter }, [], meHex);
     const res = await tw.trx.sendRawTransaction(await tw.trx.sign(built.transaction));

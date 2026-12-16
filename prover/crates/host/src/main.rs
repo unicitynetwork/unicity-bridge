@@ -66,6 +66,15 @@ fn main() {
             );
             Ok(())
         }
+        "emit-split-siblings-token-vector" => {
+            use bridge_return_host::fixture::{split_siblings_batch, split_siblings_fixture_json};
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&split_siblings_fixture_json(&split_siblings_batch()))
+                    .expect("serialize fixture")
+            );
+            Ok(())
+        }
         "emit-b2-wire-input" => {
             let input = bridge_return_host::fixture::build_b2_direct_bridge_fixture();
             println!(
@@ -167,6 +176,7 @@ fn usage() {
     eprintln!("       bridge-return-host emit-b1-wire-input");
     eprintln!("       bridge-return-host emit-split-wire-input");
     eprintln!("       bridge-return-host emit-b2-token-vector");
+    eprintln!("       bridge-return-host emit-split-siblings-token-vector");
     eprintln!("       bridge-return-host emit-b2-wire-input");
     eprintln!("       bridge-return-host emit-b2-shared-wire-input");
     eprintln!("       bridge-return-host emit-config <config-in.json>                        # freeze: derive full config + config_hash");
@@ -359,7 +369,7 @@ fn emit_settlement(
                 "fee_amount": h(&leaf.fee_amount),
                 "deadline": leaf.deadline,
             },
-            "lock_ref": { "nonce": h(&lref.nonce), "digest": h(&lref.digest) },
+            "lock_ref": { "nonce": h(&lref.nonce), "digest": h(&lref.digest), "gross_amount": h(&lref.gross_amount) },
             "lock_seed": {
                 "amount": amount,
                 "unicity_token_id": h(unicity_token_id),
@@ -508,7 +518,7 @@ fn emit_settlement_continued(input_path: Option<String>) -> bridge_return_host::
                 "fee_amount": h(&leaf.fee_amount),
                 "deadline": leaf.deadline,
             },
-            "lock_ref": { "nonce": h(&lref.nonce), "digest": h(&lref.digest) },
+            "lock_ref": { "nonce": h(&lref.nonce), "digest": h(&lref.digest), "gross_amount": h(&lref.gross_amount) },
             "lock_seed": {
                 "amount": amount,
                 "unicity_token_id": h(mint.token_id().bytes()),
@@ -599,7 +609,7 @@ fn emit_settlement_b2(
             "fee_amount": h(&leaf.fee_amount),
             "deadline": leaf.deadline,
         }));
-        lock_refs.push(serde_json::json!({ "nonce": h(&lref.nonce), "digest": h(&lref.digest) }));
+        lock_refs.push(serde_json::json!({ "nonce": h(&lref.nonce), "digest": h(&lref.digest), "gross_amount": h(&lref.gross_amount) }));
         lock_seeds.push(serde_json::json!({
             "amount": amount,
             "unicity_token_id": h(mint.token_id().bytes()),

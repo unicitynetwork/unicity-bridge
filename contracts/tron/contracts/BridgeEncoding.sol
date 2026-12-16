@@ -43,6 +43,7 @@ struct ReturnLeaf {
 struct SourceLockRef {
     uint256 nonce;
     bytes32 digest;
+    uint256 grossAmount;
 }
 
 /// The public statement the circuit commits and the vault decodes (00 §7).
@@ -67,7 +68,7 @@ library BridgeEncoding {
     // Domain separators (00 §2, §3, §7). `configHash`/`lockDigest` carry the
     // domain as a dynamic ABI `string` (matches protocol/vectors/gen abi.rs);
     // `domainTag` is keccak over the raw UTF-8 bytes.
-    string internal constant DOMAIN_CONFIG = "unicity-bridge-return-config:v1";
+    string internal constant DOMAIN_CONFIG = "unicity-bridge-return-config:v2";
     string internal constant DOMAIN_LOCK   = "unicity-bridge-lock:v1";
     string internal constant DOMAIN_RETURN = "unicity-bridge-return:v1";
 
@@ -137,7 +138,7 @@ library BridgeEncoding {
     function lockRefRoot(SourceLockRef[] calldata refs) internal pure returns (bytes32) {
         bytes memory buf;
         for (uint256 i = 0; i < refs.length; i++) {
-            buf = bytes.concat(buf, abi.encode(refs[i].nonce, refs[i].digest));
+            buf = bytes.concat(buf, abi.encode(refs[i].nonce, refs[i].digest, refs[i].grossAmount));
         }
         return keccak256(buf);
     }

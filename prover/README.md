@@ -104,9 +104,8 @@ pinned and the source build is kept only for cutting the guest of a new vault.
 Stages: `host` builds the host and service binaries with the SP1 host SDK
 (needs `protoc` and Go 1.24 for the native Groth16 library), checks the pinned
 ELF against its `sha256` file, derives the vkey from it (`vkey.json` /
-`vkey.txt`, no proving involved), fails the build unless that key is the one
-the `GUEST_DEPLOYMENT` record pins (default `sepolia/sepolia-usdc.json`), then
-runs `check-vectors`; `contracts` compiles the vault artifact the Node relayer
+`vkey.txt`, no proving involved), checks the key against the `GUEST_DEPLOYMENT` record when supplied and runs
+`check-vectors`; `contracts` compiles the vault artifact the Node relayer
 reads; `runtime` carries the service, the relayer and the frozen deployment
 files. The `vkey` stage is the ELF and key alone, for `--output`.
 `guest-from-source` compiles the guest inside Succinct's image for the pinned
@@ -121,6 +120,10 @@ rebuilds the guest from source and fails unless the result equals the pinned ELF
 byte for byte; the `Guest ELF` workflow runs it on every change to those paths.
 The SP1 image and `cargo-prove` are pinned by digest and `cargo prove build`
 runs `--locked`, which is what makes the rebuild deterministic.
+
+The grouped protocol requires a fresh vault and a fresh service state directory.
+Use the publicly derived key from the `vkey` target when deploying. Supply the
+new deployment manifest explicitly as `BRIDGE_DEPLOYMENT_CONFIG`.
 
 At start in `sp1_groth16` mode the service derives the key of the ELF at
 `SP1_GUEST_ELF` and compares it with `deployment.vkey` in

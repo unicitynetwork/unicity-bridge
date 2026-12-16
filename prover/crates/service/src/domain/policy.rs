@@ -1,4 +1,4 @@
-use std::{collections::HashSet, time::Duration};
+use std::time::Duration;
 
 use super::burn::Return;
 
@@ -55,7 +55,6 @@ impl BatchPolicy {
 
     fn select(&self, due: &[&Return]) -> Vec<String> {
         let seed = due[0];
-        let mut taken: HashSet<_> = seed.burn.lock_nonces.iter().copied().collect();
         let mut bytes = seed.burn.size();
         let mut chosen = vec![seed.burn.id.clone()];
         for candidate in &due[1..] {
@@ -64,12 +63,10 @@ impl BatchPolicy {
             }
             let burn = &candidate.burn;
             let fits = burn.shares_trust_base(&seed.burn)
-                && burn.nonces_disjoint(&taken)
                 && bytes + burn.size() <= self.limits.max_bytes;
             if !fits {
                 continue;
             }
-            taken.extend(burn.lock_nonces.iter().copied());
             bytes += burn.size();
             chosen.push(burn.id.clone());
         }
@@ -92,7 +89,6 @@ mod tests {
         seq: u64,
         created_at_ms: u128,
         trust: &str,
-        nonces: &[u64],
         bytes: usize,
     ) -> Return {
         let public_values = PublicValues {
@@ -111,11 +107,6 @@ mod tests {
             burn: Burn {
                 id: id.to_string(),
                 trust_base_hash: trust.to_string(),
-                lock_nonces: nonces
-                    .iter()
-                    .copied()
-                    .map(bridge_return_core::u256_from_u64)
-                    .collect(),
                 leaf: LeafHex {
                     nullifier: format!("0x{id}"),
                     recipient: "0x".to_string(),
@@ -159,9 +150,9 @@ mod tests {
     #[test]
     fn forms_one_batch_from_all_due_pending() {
         let returns = [
-            pending("a", 1, 0, "t", &[1], 10),
-            pending("b", 2, 0, "t", &[2], 10),
-            pending("c", 3, 0, "t", &[3], 10),
+            pending("a", 1, 0, "t", 10),
+            pending("b", 2, 0, "t", 10),
+            pending("c", 3, 0, "t", 10),
         ];
         assert_eq!(
             policy(8, 1_000, 0).next(&refs(&returns), 5, false),
@@ -172,9 +163,9 @@ mod tests {
     #[test]
     fn respects_size_cap() {
         let returns = [
-            pending("a", 1, 0, "t", &[1], 10),
-            pending("b", 2, 0, "t", &[2], 10),
-            pending("c", 3, 0, "t", &[3], 10),
+            pending("a", 1, 0, "t", 10),
+            pending("b", 2, 0, "t", 10),
+            pending("c", 3, 0, "t", 10),
         ];
         assert_eq!(
             policy(2, 1_000, 0).next(&refs(&returns), 5, false),
@@ -185,9 +176,9 @@ mod tests {
     #[test]
     fn byte_cap_skips_what_does_not_fit() {
         let returns = [
-            pending("a", 1, 0, "t", &[1], 600),
-            pending("b", 2, 0, "t", &[2], 600),
-            pending("c", 3, 0, "t", &[3], 100),
+            pending("a", 1, 0, "t", 600),
+            pending("b", 2, 0, "t", 600),
+            pending("c", 3, 0, "t", 100),
         ];
         assert_eq!(
             policy(8, 1_000, 0).next(&refs(&returns), 5, false),
@@ -197,7 +188,7 @@ mod tests {
 
     #[test]
     fn oversized_seed_still_batches_alone() {
-        let returns = [pending("a", 1, 0, "t", &[1], 2_000)];
+        let returns = [pending("a", 1, 0, "t", 2_000)];
         assert_eq!(
             policy(8, 1_000, 0).next(&refs(&returns), 5, false),
             Decision::Batch(vec!["a".into()])
@@ -207,22 +198,9 @@ mod tests {
     #[test]
     fn never_mixes_trust_bases() {
         let returns = [
-            pending("a", 1, 0, "t1", &[1], 10),
-            pending("b", 2, 0, "t2", &[2], 10),
-            pending("c", 3, 0, "t1", &[3], 10),
-        ];
-        assert_eq!(
-            policy(8, 1_000, 0).next(&refs(&returns), 5, false),
-            Decision::Batch(vec!["a".into(), "c".into()])
-        );
-    }
-
-    #[test]
-    fn keeps_lock_nonces_disjoint() {
-        let returns = [
-            pending("a", 1, 0, "t", &[7], 10),
-            pending("b", 2, 0, "t", &[7], 10),
-            pending("c", 3, 0, "t", &[9], 10),
+            pending("a", 1, 0, "t1", 10),
+            pending("b", 2, 0, "t2", 10),
+            pending("c", 3, 0, "t1", 10),
         ];
         assert_eq!(
             policy(8, 1_000, 0).next(&refs(&returns), 5, false),
@@ -233,8 +211,8 @@ mod tests {
     #[test]
     fn oldest_first_by_seq() {
         let returns = [
-            pending("early", 2, 0, "t", &[2], 10),
-            pending("late", 5, 0, "t", &[1], 10),
+            pending("early", 2, 0, "t", 10),
+            pending("late", 5, 0, "t", 10),
         ];
         assert_eq!(
             policy(1, 1_000, 0).next(&refs(&returns), 5, false),
@@ -244,9 +222,9 @@ mod tests {
 
     #[test]
     fn waits_until_earliest_not_before() {
-        let mut a = pending("a", 1, 0, "t", &[1], 10);
+        let mut a = pending("a", 1, 0, "t", 10);
         a.record.not_before_ms = Some(9_000);
-        let mut b = pending("b", 2, 0, "t", &[2], 10);
+        let mut b = pending("b", 2, 0, "t", 10);
         b.record.not_before_ms = Some(6_000);
         let returns = [a, b];
         assert_eq!(
@@ -261,7 +239,7 @@ mod tests {
 
     #[test]
     fn idle_window_waits_below_cap() {
-        let returns = [pending("a", 1, 1_000, "t", &[1], 10)];
+        let returns = [pending("a", 1, 1_000, "t", 10)];
         assert_eq!(
             policy(8, 1_000, 30).next(&refs(&returns), 2_000, true),
             Decision::WaitUntil(31_000)
@@ -275,8 +253,8 @@ mod tests {
     #[test]
     fn idle_window_closes_at_cap() {
         let returns = [
-            pending("a", 1, 1_000, "t", &[1], 10),
-            pending("b", 2, 1_500, "t", &[2], 10),
+            pending("a", 1, 1_000, "t", 10),
+            pending("b", 2, 1_500, "t", 10),
         ];
         assert_eq!(
             policy(2, 1_000, 30).next(&refs(&returns), 2_000, true),
@@ -286,7 +264,7 @@ mod tests {
 
     #[test]
     fn idle_window_ignored_after_a_proof() {
-        let returns = [pending("a", 1, 1_000, "t", &[1], 10)];
+        let returns = [pending("a", 1, 1_000, "t", 10)];
         assert_eq!(
             policy(8, 1_000, 30).next(&refs(&returns), 2_000, false),
             Decision::Batch(vec!["a".into()])

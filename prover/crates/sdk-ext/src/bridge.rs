@@ -128,6 +128,7 @@ impl BridgeLockJustification {
 pub struct BridgeLockObligation {
     pub nonce: [u8; 32],
     pub digest: [u8; 32],
+    pub locked_amount: u64,
 }
 
 pub type PaymentDataDecoder =
@@ -183,6 +184,7 @@ pub fn bridge_lock_obligation(
     Ok(BridgeLockObligation {
         nonce: justification.nonce,
         digest,
+        locked_amount: justification.amount,
     })
 }
 

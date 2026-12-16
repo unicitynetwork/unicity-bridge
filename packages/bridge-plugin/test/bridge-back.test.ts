@@ -50,7 +50,7 @@ function configFromVector(): BridgeConfig {
 
 test('VERSION matches the pinned vectors', () => {
   const v = readFileSync(new URL('../../../protocol/vectors/VERSION', import.meta.url), 'utf8').trim();
-  assert.equal(v, '3');
+  assert.equal(v, '4');
 });
 
 test('config -> configHash (00 §2)', () => {
@@ -78,7 +78,7 @@ for (const name of ['lock-00', 'lock-01', 'lock-02', 'lock-03']) {
       recipientCommitment: hx(lk.out.recipient_commitment),
     });
     eqHex(digest, lk.out.lock_digest);
-    if (lk.out.lock_ref_root) eqHex(lockRefRoot([{ nonce: BigInt(lk.in.nonce), digest }]), lk.out.lock_ref_root);
+    if (lk.out.lock_ref_root) eqHex(lockRefRoot([{ nonce: BigInt(lk.in.nonce), digest, grossAmount: BigInt(lk.in.amount) }]), lk.out.lock_ref_root);
   });
 }
 
@@ -104,45 +104,48 @@ test('nullifier -> burnTransitionId + nullifier (00 §5)', () => {
   eqHex(nullifier(hx(n.in.config_hash), btId), n.out.nullifier, 'nullifier mismatch');
 });
 
-test('public -> domainTag / returnRoot / lockRefRoot / PublicValues ABI (00 §7)', () => {
-  const p = vector('public', 'public-00.json');
+for (const [group, fixture] of [['public', 'public-00.json'], ['token', 'token-03.json']]) {
+  test(`${fixture} -> domainTag, returnRoot, lockRefRoot and public ABI`, () => {
+    const p = vector(group, fixture);
+    const statement = group === 'token' ? p.out : p.in;
 
-  eqHex(domainTag(), p.out.domain_tag, 'domainTag mismatch');
+    eqHex(domainTag(), p.out.domain_tag, 'domainTag mismatch');
 
-  const leaves = p.in.leaves.map((l: any) => ({
-    nullifier: hx(l.nullifier),
-    recipient: hx(l.recipient),
-    amount: BigInt(l.amount),
-    feeRecipient: hx(l.fee_recipient),
-    feeAmount: BigInt(l.fee_amount),
-    deadline: BigInt(l.deadline),
-  }));
-  eqHex(returnRoot(leaves), p.out.return_root, 'returnRoot mismatch');
+    const leaves = p.in.leaves.map((l: any) => ({
+      nullifier: hx(l.nullifier),
+      recipient: hx(l.recipient),
+      amount: BigInt(l.amount),
+      feeRecipient: hx(l.fee_recipient),
+      feeAmount: BigInt(l.fee_amount),
+      deadline: BigInt(l.deadline),
+    }));
+    eqHex(returnRoot(leaves), p.out.return_root, 'returnRoot mismatch');
 
-  const refs = p.in.lock_refs.map((r: any) => ({ nonce: BigInt(r.nonce), digest: hx(r.digest) }));
-  eqHex(lockRefRoot(refs), p.out.lock_ref_root, 'lockRefRoot mismatch');
+    const refs = p.in.lock_refs.map((r: any) => ({ nonce: BigInt(r.nonce), digest: hx(r.digest), grossAmount: BigInt(r.gross_amount) }));
+    eqHex(lockRefRoot(refs), p.out.lock_ref_root, 'lockRefRoot mismatch');
 
-  const pvAbi = publicValuesAbi({
-    domainTag: hx(p.out.domain_tag),
-    configHash: hx(p.out.config_hash),
-    trustBaseHash: hx(p.in.trust_base_hash),
-    spentRootOld: hx(p.in.spent_root_old),
-    spentRootNew: hx(p.in.spent_root_new),
-    returnRoot: hx(p.out.return_root),
-    lockRefRoot: hx(p.out.lock_ref_root),
-    batchSize: Number(p.in.batch_size),
-    totalAmount: BigInt(p.in.total_amount),
+    const pvAbi = publicValuesAbi({
+      domainTag: hx(p.out.domain_tag),
+      configHash: hx(p.out.config_hash),
+      trustBaseHash: hx(statement.trust_base_hash),
+      spentRootOld: hx(statement.spent_root_old),
+      spentRootNew: hx(statement.spent_root_new),
+      returnRoot: hx(p.out.return_root),
+      lockRefRoot: hx(p.out.lock_ref_root),
+      batchSize: Number(statement.batch_size),
+      totalAmount: BigInt(statement.total_amount),
+    });
+    eqHex(pvAbi, p.out.public_values_abi, 'PublicValues ABI mismatch');
   });
-  eqHex(pvAbi, p.out.public_values_abi, 'PublicValues ABI mismatch');
-});
+}
 
 test('lockRefRoot rejects duplicate nonces', () => {
   const d = new Uint8Array(32);
   assert.throws(
     () =>
       lockRefRoot([
-        { nonce: 1n, digest: d },
-        { nonce: 1n, digest: d },
+        { nonce: 1n, digest: d, grossAmount: 1n },
+        { nonce: 1n, digest: d, grossAmount: 1n },
       ]),
     /duplicate nonce/,
   );

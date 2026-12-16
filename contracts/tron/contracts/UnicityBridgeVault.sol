@@ -52,6 +52,8 @@ contract UnicityBridgeVault {
 
     /// @notice Bridge-in: nonce => lockDigest (00 §3), stored at lock time.
     mapping(uint256 => bytes32) public lockDigest;
+    /// @notice Unreleased gross amount of this deposit, independent of payout mode.
+    mapping(uint256 => uint256) public lockRemaining;
     /// @notice Auto-incrementing lock id, echoed in {Lock}.
     uint256 public nextNonce;
     /// @notice Defence-in-depth: the same Unicity tokenId can't be locked twice.
@@ -192,6 +194,7 @@ contract UnicityBridgeVault {
             recipientCommitment
         );
 
+        lockRemaining[nonce] = amount;
         emit Lock(nonce, msg.sender, amount, unicityTokenId, recipientCommitment);
         _receiveExactly(msg.sender, amount);
     }
@@ -206,7 +209,7 @@ contract UnicityBridgeVault {
     /// @param publicValues ABI-encoded {PublicValues} the circuit committed (00 §7).
     /// @param proof        The Groth16 proof over `publicValues`.
     /// @param leaves       The settlement leaves, in the batch's submission order.
-    /// @param lockRefs     The deduplicated source-lock refs, sorted by nonce.
+    /// @param lockRefs     The proof-bound gross release per source lock, sorted by nonce.
     function fulfillBatch(
         bytes calldata publicValues,
         bytes calldata proof,
@@ -227,12 +230,19 @@ contract UnicityBridgeVault {
         require(pv.returnRoot == BridgeEncoding.returnRoot(leaves), "vault: return root mismatch");
         require(pv.lockRefRoot == BridgeEncoding.lockRefRoot(lockRefs), "vault: lock ref root mismatch");
 
-        // 3. lock refs sorted-unique + bound to stored digests (one SLOAD each)
+        // 3. debit each proof-bound lock once. Any later revert rolls back all debits.
+        uint256 gross;
+        require(lockRefs.length != 0, "vault: no lock refs");
         for (uint256 i = 0; i < lockRefs.length; i++) {
             if (i > 0) {
                 require(lockRefs[i].nonce > lockRefs[i - 1].nonce, "vault: lock refs unsorted");
             }
-            require(lockDigest[lockRefs[i].nonce] == lockRefs[i].digest, "vault: lock digest mismatch");
+            SourceLockRef calldata ref = lockRefs[i];
+            require(lockDigest[ref.nonce] == ref.digest, "vault: lock digest mismatch");
+            uint256 remaining = lockRemaining[ref.nonce];
+            require(ref.grossAmount != 0 && ref.grossAmount <= remaining, "vault: lock capacity exceeded");
+            lockRemaining[ref.nonce] = remaining - ref.grossAmount;
+            gross += ref.grossAmount;
         }
 
         // 4. value conservation: per-leaf fee <= amount, and sum == totalAmount
@@ -242,6 +252,7 @@ contract UnicityBridgeVault {
             total += leaves[i].amount;
         }
         require(total == pv.totalAmount, "vault: total amount mismatch");
+        require(gross == total, "vault: lock gross amount mismatch");
 
         // 5. consume the replay guard (effects before interactions)
         spentRoot = pv.spentRootNew;

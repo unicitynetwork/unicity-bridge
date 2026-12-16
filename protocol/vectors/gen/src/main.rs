@@ -1,5 +1,5 @@
 //! Reference generator for the Unicity bridge cross-stack conformance vectors.
-//! `BRIDGE_PROTO_VERSION = 3`. See ../../interop.md.
+//! `BRIDGE_PROTO_VERSION = 4`. See ../../interop.md.
 //!
 //! Implemented (unambiguous hash / ABI / CBOR derivations): `config`, `lock`,
 //! `reason`, `nullifier`, `public`. Stubbed (need the SDK SMT / token relation):
@@ -96,7 +96,7 @@ fn main() {
         let amount = u64::MAX;
         let wide = LockRecord { nonce, amount: u256(amount.into()), ..lock };
         let digest = derive::lock_digest(&cfg, &wide);
-        let lock_ref_root = derive::lock_ref_root(&[LockRef { nonce, digest }]);
+        let lock_ref_root = derive::lock_ref_root(&[LockRef { nonce, digest, gross_amount: wide.amount }]);
         let mut reason = cbor::tag(1_330_002);
         reason.extend(cbor::array_header(8));
         reason.extend(cbor::uint(1));
@@ -199,10 +199,12 @@ fn main() {
         LockRef {
             nonce: u256(7),
             digest: lock_digest,
+            gross_amount: leaves[0].amount,
         },
         LockRef {
             nonce: u256(3),
             digest: hash::sha256(b"another-lock-digest"),
+            gross_amount: leaves[1].amount,
         },
     ];
     let return_root = derive::return_root(&leaves);
@@ -234,6 +236,7 @@ fn main() {
         Obj::new()
             .num("nonce", u64::from_be_bytes(r.nonce[24..].try_into().unwrap()))
             .hex("digest", &r.digest)
+            .hex("gross_amount", &r.gross_amount)
             .render_inline()
     };
     let leaves_arr = format!("[{}, {}]", leaf_json(&leaves[0]), leaf_json(&leaves[1]));

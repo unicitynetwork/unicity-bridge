@@ -23,6 +23,10 @@ fn clear_anchor_signatures(burn: &mut BridgeBurnWitness) {
 #[test]
 fn guest_executes_b2_batch() {
     let input = build_b2_direct_bridge_fixture();
+    if std::env::var_os("BRIDGE_PRINT_B2_TOKEN_VECTOR").is_some() {
+        let vector = bridge_return_host::fixture::b2_fixture_json(&input);
+        println!("{}", serde_json::to_string_pretty(&vector).unwrap());
+    }
     assert_eq!(input.public_values.batch_size, 2);
     assert_eq!(input.return_leaves.len(), 2);
     assert_eq!(input.sorted_lock_refs.len(), 2);
@@ -128,4 +132,39 @@ fn b2_shared_anchor_matches_per_anchor_public_values() {
         build_b2_shared_anchor_fixture().public_values,
         build_b2_direct_bridge_fixture().public_values,
     );
+}
+
+#[test]
+fn grouped_split_siblings_share_one_wide_nonce_and_two_nullifiers() {
+    use bridge_return_core::{lock_ref_root, u256_from_u64};
+    use bridge_return_guest::{execute_wire, wire};
+    use bridge_return_host::fixture::{split_siblings_batch, split_siblings_fixture_json};
+
+    let input = split_siblings_batch();
+    assert_eq!(input.return_leaves.len(), 2);
+    assert_ne!(input.return_leaves[0].nullifier, input.return_leaves[1].nullifier);
+    assert_eq!(input.sorted_lock_refs.len(), 1);
+    assert_eq!(input.sorted_lock_refs[0].nonce[23], 1);
+    assert_eq!(input.sorted_lock_refs[0].gross_amount, u256_from_u64(1_000_000));
+    assert_eq!(execute_wire(&wire::encode_guest_input(&input)).unwrap().public_values, input.public_values);
+    if std::env::var_os("BRIDGE_PRINT_SIBLING_TOKEN_VECTOR").is_some() {
+        println!("{}", serde_json::to_string_pretty(&split_siblings_fixture_json(&input)).unwrap());
+    }
+
+    let mut wrong_gross = input.clone();
+    wrong_gross.sorted_lock_refs[0].gross_amount = u256_from_u64(999_999);
+    wrong_gross.public_values.lock_ref_root = lock_ref_root(&wrong_gross.sorted_lock_refs).unwrap();
+    assert!(matches!(execute(&wrong_gross), Err(bridge_return_core::BridgeCoreError::WrongLockObligation)));
+
+    let mut wrong_digest = input.clone();
+    wrong_digest.sorted_lock_refs[0].digest[0] ^= 1;
+    wrong_digest.public_values.lock_ref_root = lock_ref_root(&wrong_digest.sorted_lock_refs).unwrap();
+    assert!(matches!(execute(&wrong_digest), Err(bridge_return_core::BridgeCoreError::WrongLockObligation)));
+
+    let mut repeated_burn = input;
+    repeated_burn.return_leaves[1] = repeated_burn.return_leaves[0];
+    repeated_burn.witness.bridge_burns[1] = repeated_burn.witness.bridge_burns[0].clone();
+    repeated_burn.public_values.return_root = bridge_return_core::return_root(&repeated_burn.return_leaves);
+    repeated_burn.public_values.total_amount = bridge_return_core::sum_amounts(&repeated_burn.return_leaves);
+    assert!(matches!(execute(&repeated_burn), Err(bridge_return_core::BridgeCoreError::WrongAccumulatorWitness)));
 }

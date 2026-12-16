@@ -12,7 +12,7 @@ import * as abi from './abi.js';
 import * as cbor from './cbor.js';
 
 // Domain separators (00 §2, §3, §5, §7) — must match derive.rs exactly.
-export const DOMAIN_CONFIG = 'unicity-bridge-return-config:v1';
+export const DOMAIN_CONFIG = 'unicity-bridge-return-config:v2';
 export const DOMAIN_LOCK = 'unicity-bridge-lock:v1';
 export const DOMAIN_RETURN = 'unicity-bridge-return:v1';
 export const DOMAIN_BURN_TRANSITION = 'unicity-burn-transition:v1';
@@ -20,6 +20,7 @@ export const DOMAIN_NULLIFIER = 'unicity-bridge-return-nullifier:v1';
 
 /** Deployment configuration (00 §2). Byte fields are raw (no `0x`). */
 export interface BridgeConfig {
+  readonly settlementVersion?: 1 | 2;
   readonly sourceChainId: bigint;
   readonly vault: Uint8Array; // 20 bytes
   readonly asset: Uint8Array; // 20 bytes
@@ -42,11 +43,11 @@ export function u256be(n: bigint): Uint8Array {
   return out;
 }
 
-/** `configHash = K(abi.encode("...config:v1", fields...))` (00 §2). */
+/** `configHash = K(abi.encode("...config:v2", fields...))` (00 §2). */
 export function configHash(c: BridgeConfig): Uint8Array {
   return abi.keccak256(
     abi.encode([
-      abi.Str(DOMAIN_CONFIG),
+      abi.Str(c.settlementVersion === 1 ? 'unicity-bridge-return-config:v1' : DOMAIN_CONFIG),
       abi.U64(c.sourceChainId),
       abi.Addr(c.vault),
       abi.Addr(c.asset),
@@ -238,6 +239,7 @@ export function returnRoot(leaves: ReturnLeaf[]): Uint8Array {
 export interface SourceLockRef {
   readonly nonce: bigint;
   readonly digest: Uint8Array; // 32 bytes
+  readonly grossAmount: bigint;
 }
 
 /** `lockRefRoot = K( concat of fixed-width abi.encode(ref) )`, sorted by nonce
@@ -249,7 +251,7 @@ export function lockRefRoot(refs: SourceLockRef[]): Uint8Array {
       throw new Error(`lockRefRoot: duplicate nonce ${sorted[i].nonce}`);
     }
   }
-  const parts = sorted.map((r) => abi.packWords([abi.U256(r.nonce), abi.B32(r.digest)]));
+  const parts = sorted.map((r) => abi.packWords([abi.U256(r.nonce), abi.B32(r.digest), abi.U256(r.grossAmount)]));
   return abi.keccak256(concatU8(parts));
 }
 

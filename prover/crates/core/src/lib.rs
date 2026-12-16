@@ -2,7 +2,7 @@
 //!
 //! This crate implements the prover-side subset of
 //! `protocol/interop.md` for
-//! `BRIDGE_PROTO_VERSION = 3`.
+//! `BRIDGE_PROTO_VERSION = 4`.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
@@ -15,9 +15,9 @@ mod hash;
 
 use alloc::vec::Vec;
 
-pub const BRIDGE_PROTO_VERSION: u32 = 3;
+pub const BRIDGE_PROTO_VERSION: u32 = 4;
 
-pub const DOMAIN_CONFIG: &str = "unicity-bridge-return-config:v1";
+pub const DOMAIN_CONFIG: &str = "unicity-bridge-return-config:v2";
 pub const DOMAIN_LOCK: &str = "unicity-bridge-lock:v1";
 pub const DOMAIN_RETURN: &str = "unicity-bridge-return:v1";
 pub const DOMAIN_BURN_TRANSITION: &str = "unicity-burn-transition:v1";
@@ -71,6 +71,7 @@ pub struct ReturnLeaf {
 pub struct SourceLockRef {
     pub nonce: U256,
     pub digest: Bytes32,
+    pub gross_amount: U256,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,6 +102,7 @@ pub enum BridgeCoreError {
     WrongSpentRootNew,
     TokenVerificationFailed,
     WrongLockObligation,
+    LockAmountExceeded,
     BurnTransferMissing,
     BurnReasonMissing,
     BurnReasonMalformed,
@@ -148,8 +150,17 @@ pub fn recipient_commitment(recipient_cbor: &[u8]) -> Bytes32 {
 }
 
 pub fn config_hash(config: &BridgeConfig) -> Bytes32 {
+    config_hash_in_domain(config, DOMAIN_CONFIG)
+}
+
+/// Read-only tooling for frozen deployments that used the earlier settlement rule.
+pub fn legacy_config_hash(config: &BridgeConfig) -> Bytes32 {
+    config_hash_in_domain(config, "unicity-bridge-return-config:v1")
+}
+
+fn config_hash_in_domain(config: &BridgeConfig, domain: &'static str) -> Bytes32 {
     keccak256(&abi::encode(&[
-        abi::Val::Str(DOMAIN_CONFIG),
+        abi::Val::Str(domain),
         abi::Val::U64(config.source_chain_id),
         abi::Val::Addr(config.vault),
         abi::Val::Addr(config.asset),
@@ -248,9 +259,31 @@ pub fn lock_ref_root(refs: &[SourceLockRef]) -> Result<Bytes32> {
         buf.extend(abi::pack_words(&[
             abi::Val::U256(lock_ref.nonce),
             abi::Val::B32(lock_ref.digest),
+            abi::Val::U256(lock_ref.gross_amount),
         ]));
     }
     Ok(keccak256(&buf))
+}
+
+/// Combine per-burn references into one committed gross obligation per lock.
+pub fn group_lock_refs(mut refs: Vec<SourceLockRef>) -> Result<Vec<SourceLockRef>> {
+    refs.sort_by_key(|r| r.nonce);
+    let mut groups: Vec<SourceLockRef> = Vec::new();
+    for reference in refs {
+        let Some(group) = groups.last_mut().filter(|group| group.nonce == reference.nonce) else {
+            groups.push(reference);
+            continue;
+        };
+        if group.digest != reference.digest {
+            return Err(BridgeCoreError::WrongLockObligation);
+        }
+        let (gross, overflow) = add_u256(group.gross_amount, reference.gross_amount);
+        if overflow {
+            return Err(BridgeCoreError::LockAmountExceeded);
+        }
+        group.gross_amount = gross;
+    }
+    Ok(groups)
 }
 
 pub fn sorted_lock_ref_root(refs: &[SourceLockRef]) -> Result<Bytes32> {
@@ -298,7 +331,10 @@ pub fn validate_public_values(
     if public_values.batch_size != leaves.len() as u32 {
         return Err(BridgeCoreError::WrongBatchSize);
     }
-    let total = sum_amounts(leaves);
+    let total = leaves.iter().try_fold([0; 32], |sum, leaf| {
+        let (total, overflow) = add_u256(sum, leaf.amount);
+        if overflow { Err(BridgeCoreError::WrongTotalAmount) } else { Ok(total) }
+    })?;
     if public_values.total_amount != total {
         return Err(BridgeCoreError::WrongTotalAmount);
     }
@@ -308,7 +344,7 @@ pub fn validate_public_values(
 pub fn sum_amounts(leaves: &[ReturnLeaf]) -> U256 {
     let mut acc = [0u8; 32];
     for leaf in leaves {
-        acc = add_u256(acc, leaf.amount);
+        acc = add_u256(acc, leaf.amount).0;
     }
     acc
 }
@@ -319,14 +355,14 @@ pub fn u256_from_u64(n: u64) -> U256 {
     out
 }
 
-fn add_u256(mut left: U256, right: U256) -> U256 {
+fn add_u256(mut left: U256, right: U256) -> (U256, bool) {
     let mut carry = 0u16;
     for i in (0..32).rev() {
         let sum = left[i] as u16 + right[i] as u16 + carry;
         left[i] = sum as u8;
         carry = sum >> 8;
     }
-    left
+    (left, carry != 0)
 }
 
 fn minimal_be(value: &U256) -> Vec<u8> {

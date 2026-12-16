@@ -8,7 +8,7 @@ use crate::cbor;
 use crate::hash::{keccak256, sha256};
 
 // Domain separators (00 §2, §3, §5, §7).
-pub const DOMAIN_CONFIG: &str = "unicity-bridge-return-config:v1";
+pub const DOMAIN_CONFIG: &str = "unicity-bridge-return-config:v2";
 pub const DOMAIN_LOCK: &str = "unicity-bridge-lock:v1";
 pub const DOMAIN_RETURN: &str = "unicity-bridge-return:v1";
 pub const DOMAIN_BURN_TRANSITION: &str = "unicity-burn-transition:v1";
@@ -162,6 +162,7 @@ pub fn return_root(leaves: &[ReturnLeaf]) -> [u8; 32] {
 pub struct LockRef {
     pub nonce: [u8; 32],
     pub digest: [u8; 32],
+    pub gross_amount: [u8; 32],
 }
 
 /// `lockRefRoot = keccak256( concat of fixed-width LockRef words )`, sorted by
@@ -177,6 +178,7 @@ pub fn lock_ref_root(refs: &[LockRef]) -> [u8; 32] {
         buf.extend(abi::pack_words(&[
             Val::U256(r.nonce),
             Val::B32(r.digest),
+            Val::U256(r.gross_amount),
         ]));
     }
     keccak256(&buf)

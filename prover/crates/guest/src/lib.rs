@@ -11,9 +11,10 @@ extern crate alloc;
 
 pub mod wire;
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use bridge_return_core::{
-    burn_transition_id, config_hash, nullifier, public_values_abi, public_values_digest, sha256,
+    burn_transition_id, config_hash, group_lock_refs, nullifier, public_values_abi, public_values_digest, sha256, u256_from_u64,
     validate_public_values, BridgeConfig as CoreBridgeConfig, BridgeCoreError, PublicValues,
     Result, ReturnLeaf, SourceLockRef, U256,
 };
@@ -132,6 +133,7 @@ fn validate_bridge_burns(
     let sdk_config = sdk_bridge_config(config);
     let cfg_hash = config_hash(config);
     let mut obligations = Vec::with_capacity(burns.len());
+    let mut lock_amounts = BTreeMap::new();
     // One BFT-quorum check per *distinct* anchor `UC*` (ZK_BACK3 §11): burns that
     // share a byte-identical anchor reuse the verified root, so a batch under one
     // shared anchor pays a single quorum verification instead of one per burn.
@@ -171,17 +173,26 @@ fn validate_bridge_burns(
         .map_err(|_| BridgeCoreError::TokenVerificationFailed)?;
         validate_terminal_burn(config, &cfg_hash, leaf, &burn.token)?;
         validate_current_value(config, leaf, &burn.token)?;
-        obligations.extend(
-            burn_obligations
-                .into_iter()
-                .map(|obligation| SourceLockRef {
-                    nonce: obligation.nonce,
-                    digest: obligation.digest,
-                }),
-        );
+        let [obligation] = burn_obligations.as_slice() else {
+            return Err(BridgeCoreError::WrongLockObligation);
+        };
+        let locked = u256_from_u64(obligation.locked_amount);
+        if leaf.amount == [0; 32] || lock_amounts.insert(obligation.nonce, locked).is_some_and(|prior| prior != locked) {
+            return Err(BridgeCoreError::WrongLockObligation);
+        }
+        obligations.push(SourceLockRef {
+            nonce: obligation.nonce,
+            digest: obligation.digest,
+            gross_amount: leaf.amount,
+        });
     }
-    obligations.sort_by_key(|r| r.nonce);
-    if obligations.as_slice() != sorted_lock_refs {
+    let groups = group_lock_refs(obligations)?;
+    for group in &groups {
+        if group.gross_amount > lock_amounts[&group.nonce] {
+            return Err(BridgeCoreError::LockAmountExceeded);
+        }
+    }
+    if groups.as_slice() != sorted_lock_refs {
         return Err(BridgeCoreError::WrongLockObligation);
     }
     Ok(())

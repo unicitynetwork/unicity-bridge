@@ -68,18 +68,9 @@ pub fn check_vectors(root: &Path) -> Result<()> {
         &read(root, "public/public-00.json")?,
         &read(root, "config/config-00.json")?,
     )?;
-    check_token(
-        &read(root, "token/token-00.json")?,
-        &read(root, "config/config-00.json")?,
-    )?;
-    check_token(
-        &read(root, "token/token-01.json")?,
-        &read(root, "config/config-00.json")?,
-    )?;
-    check_token(
-        &read(root, "token/token-02.json")?,
-        &read(root, "config/config-00.json")?,
-    )?;
+    for name in ["token-00", "token-01", "token-02", "token-03"] {
+        check_token(&read(root, &format!("token/{name}.json"))?, &config)?;
+    }
     check_value(&read(root, "value/value-00.json")?)?;
     println!("bridge return prover vectors ok");
     Ok(())
@@ -166,6 +157,7 @@ fn check_lock(lock: &Value, config: &Value) -> Result<()> {
         let root = sorted_lock_ref_root(&[SourceLockRef {
             nonce: justification.nonce,
             digest,
+            gross_amount: record.amount,
         }])
         .map_err(|error| HostError::Check(format!("lock reference vector: {error:?}")))?;
         eq_hex("lock_ref_root", root, output, "lock_ref_root")?;
@@ -467,6 +459,7 @@ fn lock_ref_from_json(v: &Value) -> Result<SourceLockRef> {
     Ok(SourceLockRef {
         nonce: nonce_field(v, "nonce")?,
         digest: b32_field(v, "digest")?,
+        gross_amount: b32_field(v, "gross_amount")?,
     })
 }
 
