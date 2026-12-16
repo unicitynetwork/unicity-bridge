@@ -68,6 +68,7 @@ describe("relayer-eth against the vault", () => {
 
     const log = await settledLog(vault, 0);
     expect(log.spent_root).to.equal(first.spentRootNew);
+    expect(log.vkey).to.equal(await vault.VKEY());
     expect(log.batches).to.deep.equal([{ nullifiers: [first.leaves[0].nullifier], spent_root_old: ethers.ZeroHash, spent_root_new: first.spentRootNew, txid }]);
 
     const second = await craftBundle(vault, recipient, await lockOnce(vault, "b"), "b");
@@ -288,16 +289,18 @@ describe("relayer-eth against the vault", () => {
       queryFilter: async (...args) => { calls.push(args); return []; },
       spentRoot: async ({ blockTag }) => { calls.push(["root", blockTag]); return ethers.ZeroHash; },
       CONFIG_HASH: async ({ blockTag }) => { calls.push(["config", blockTag]); return ethers.id("vault deployment"); },
+      VKEY: async ({ blockTag }) => { calls.push(["key", blockTag]); return ethers.id("vault program key"); },
     };
     const log = await settledLog(vault, 4, 3);
-    expect(calls).to.deep.equal([["batch", 4, 10], ["release", 4, 10], ["root", 10], ["config", 10]]);
+    expect(calls).to.deep.equal([["batch", 4, 10], ["release", 4, 10], ["root", 10], ["config", 10], ["key", 10]]);
     expect(log.config_hash).to.equal(ethers.id("vault deployment"));
+    expect(log.vkey).to.equal(ethers.id("vault program key"));
     await expect(settledLog(vault, 11, 3)).to.be.rejectedWith("before the vault deployment block");
   });
 
   // Stands in for the vault, failing the first `failures` calls of each read settledLog makes.
   function flaky(vault, failures, code = "TIMEOUT") {
-    const calls = { head: 0, logs: 0, root: 0, config: 0 };
+    const calls = { head: 0, logs: 0, root: 0, config: 0, key: 0 };
     const read = (key, call) => async (...args) => {
       calls[key] += 1;
       if (calls[key] <= failures) throw Object.assign(new Error(`request ${code}`), { code, shortMessage: `request ${code}` });
@@ -311,6 +314,7 @@ describe("relayer-eth against the vault", () => {
       queryFilter: read("logs", (...args) => vault.queryFilter(...args)),
       spentRoot: read("root", (...args) => vault.spentRoot(...args)),
       CONFIG_HASH: read("config", (...args) => vault.CONFIG_HASH(...args)),
+      VKEY: read("key", (...args) => vault.VKEY(...args)),
     };
   }
   const NO_WAIT = { retries: 2, delayMs: 0 };
@@ -320,7 +324,7 @@ describe("relayer-eth against the vault", () => {
     await settle(relayer(vault), await craftBundle(vault, recipient, await lockOnce(vault, "j"), "j"));
     const unreliable = flaky(vault, 1);
     expect(await settledLog(unreliable, 0, 1, NO_WAIT)).to.deep.equal(await settledLog(vault, 0));
-    expect(unreliable.calls).to.deep.equal({ head: 2, logs: 3, root: 2, config: 2 });
+    expect(unreliable.calls).to.deep.equal({ head: 2, logs: 3, root: 2, config: 2, key: 2 });
   });
 
   it("gives up on a read that keeps timing out, and at once on an error a repeat cannot clear", async () => {

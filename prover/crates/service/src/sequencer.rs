@@ -39,6 +39,7 @@ pub struct ChainEvents {
     receipt: Option<String>,
     timeout: Duration,
     expected_config_hash: Option<[u8; 32]>,
+    expected_vkey: Option<[u8; 32]>,
     /// Always `rebuild_verified`, except in tests that hold a rebuild in flight.
     rebuild: Rebuild,
 }
@@ -150,6 +151,7 @@ impl ChainEvents {
             receipt: command("BRIDGE_RETURN_RECEIPT_CMD"),
             timeout: Duration::from_secs(600),
             expected_config_hash: None,
+            expected_vkey: None,
             rebuild: rebuild_verified,
         }
     }
@@ -161,6 +163,7 @@ impl ChainEvents {
             receipt: None,
             timeout: Duration::from_secs(600),
             expected_config_hash: None,
+            expected_vkey: None,
             rebuild: rebuild_verified,
         }
     }
@@ -172,6 +175,18 @@ impl ChainEvents {
     pub fn with_deployment_config(mut self, config_hash: [u8; 32]) -> Self {
         self.expected_config_hash = Some(config_hash);
         self
+    }
+
+    pub fn with_program_vkey(mut self, vkey: &str) -> Result<Self, ChainSyncError> {
+        self.expected_vkey = Some(crate::store::parse_hex32(vkey).ok_or_else(|| {
+            ChainSyncError::Decode("the guest key command did not return a 32-byte key".into())
+        })?);
+        Ok(self)
+    }
+
+    /// Check the live vault's deployment and program identity before startup.
+    pub async fn check_vault(&self) -> Result<(), ChainSyncError> {
+        self.fetch_log().await.map(|_| ())
     }
 
     /// Whether a live watcher is configured — `false` means the vault is assumed
@@ -338,6 +353,11 @@ impl ChainEvents {
                 if self.expected_config_hash.is_some() && self.expected_config_hash != log.config_hash {
                     return Err(ChainSyncError::Decode("events command config_hash does not match the pinned vault".into()));
                 }
+                if self.expected_vkey.is_some() && self.expected_vkey != log.vkey {
+                    return Err(ChainSyncError::Decode(
+                        "events command VKEY does not match the running guest".into(),
+                    ));
+                }
                 Ok(log)
             }
 
@@ -441,6 +461,7 @@ mod tests {
             receipt: None,
             timeout: Duration::from_secs(5),
             expected_config_hash: None,
+            expected_vkey: None,
             rebuild: rebuild_verified,
         }
     }
@@ -460,6 +481,28 @@ mod tests {
         let err = events(&command).with_deployment_config([2; 32]).synced_accumulator(Vec::new()).await.unwrap_err();
         assert!(err.to_string().contains("does not match the pinned vault"));
         assert!(events(&command).with_deployment_config([1; 32]).synced_accumulator(Vec::new()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn empty_vault_with_the_previous_guest_key_is_refused_before_proving() {
+        let v5 = include_str!("../../../guest-elf/bridge-return-sp1-guest.vkey").trim();
+        let grouped_v4 = "0x00cd216b3826016ad56cb35032fdf4e4e4e104f8c293992974f5e6382426a293";
+        let command = |vkey: Option<&str>| {
+            let answer = serde_json::json!({
+                "batches": [], "spent_root": "00".repeat(32),
+                "config_hash": "01".repeat(32), "vkey": vkey,
+            });
+            format!("echo '{answer}'")
+        };
+        for vkey in [Some(grouped_v4), None] {
+            let chain = events(&command(vkey)).with_deployment_config([1; 32]).with_program_vkey(v5).unwrap();
+            let start = chain.check_vault().await.unwrap_err();
+            assert!(start.to_string().contains("VKEY does not match the running guest"));
+            assert!(chain.synced_accumulator(Vec::new()).await.is_err());
+        }
+        let chain = events(&command(Some(v5))).with_deployment_config([1; 32]).with_program_vkey(v5).unwrap();
+        assert!(chain.check_vault().await.is_ok());
+        assert_eq!(chain.synced_accumulator(Vec::new()).await.unwrap().spent_root, [0; 32]);
     }
 
     #[tokio::test]

@@ -204,6 +204,7 @@ fn verified_rebuild_refuses_a_valid_prefix_missing_the_last_batch() {
         batches,
         on_chain_spent_root: Some(expected),
         config_hash: None,
+        vkey: None,
     })
     .is_err());
 }

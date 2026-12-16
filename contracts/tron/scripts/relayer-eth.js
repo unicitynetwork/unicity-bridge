@@ -103,11 +103,12 @@ async function settledLog(vault, fromBlock, confirmations = 1, retry = RPC_RETRY
     }
   }
   const grouped = groupBatches(events);
-  const [root, configHash] = await Promise.all([
+  const [root, configHash, vkey] = await Promise.all([
     retried("spentRoot", () => vault.spentRoot({ blockTag: final }), retry),
     retried("CONFIG_HASH", () => vault.CONFIG_HASH({ blockTag: final }), retry),
+    retried("VKEY", () => vault.VKEY({ blockTag: final }), retry),
   ]);
-  return { batches: grouped.batches, spent_root: hex32(root), config_hash: hex32(configHash) };
+  return { batches: grouped.batches, spent_root: hex32(root), config_hash: hex32(configHash), vkey: hex32(vkey) };
 }
 
 function normalizeLog(log) {

@@ -45,6 +45,8 @@ pub struct SettledLog {
     /// The vault's live `spentRoot()`, if the watcher included it.
     pub on_chain_spent_root: Option<[u8; 32]>,
     pub config_hash: Option<[u8; 32]>,
+    /// Program key read at the same vault log cutoff.
+    pub vkey: Option<[u8; 32]>,
 }
 
 /// Parse the settlement-log JSON emitted by a chain watcher (e.g.
@@ -95,6 +97,7 @@ pub fn parse_settled_log(json: &serde_json::Value) -> Result<SettledLog> {
         batches,
         on_chain_spent_root,
         config_hash: json.get("config_hash").filter(|v| !v.is_null()).map(b32).transpose()?,
+        vkey: json.get("vkey").filter(|v| !v.is_null()).map(b32).transpose()?,
     })
 }
 

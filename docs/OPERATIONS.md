@@ -392,8 +392,10 @@ For a fresh EVM protocol 5 deployment, follow these steps.
 3. Allow-list the current validator set in the vault. Configure the EVM watcher
    with the vault and its deployment block. Start the service with an explicit
    `BRIDGE_DEPLOYMENT_CONFIG` and a fresh `BRIDGE_RETURN_STATE_DIR`. It checks
-   the state marker before journal replay and checks the replayed root against
-   the vault at the watcher's log cutoff.
+   the state marker before journal replay. The watcher reads `VKEY`,
+   `CONFIG_HASH` and `spentRoot` from the vault at the log cutoff. Before serving
+   live requests, the service compares the observed program key with the key
+   derived from its guest ELF.
 4. Stop bridge-in against the old vault. **Return every outstanding token
    through the old vault under the old program first**: the new vault knows
    nothing about the old locks. Value left in the old vault when it is
