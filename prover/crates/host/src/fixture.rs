@@ -486,6 +486,59 @@ pub fn build_b2_direct_bridge_fixture() -> GuestInput {
     }
 }
 
+/// Deterministic certified burn inputs for the accumulator benchmark.
+#[cfg(feature = "rsmt-bench")]
+pub fn benchmark_burns(batch_size: u32) -> GuestInput {
+    let config = core_config();
+    let node = signer(0x11);
+    let owner = signer(0x22);
+    let trust_base = trust_base(&node);
+    let reason = BridgeBackReason {
+        version: 1,
+        recipient: [0xB2; 20],
+        amount: bridge_return_core::u256_from_u64(1_000_000),
+        fee_recipient: [0; 20],
+        fee_amount: [0; 32],
+        deadline: 0,
+    };
+    let mut burns = Vec::new();
+    let mut leaves = Vec::new();
+    let mut lock_refs = Vec::new();
+    for nonce in 0..u64::from(batch_size) {
+        let salt = digest(&nonce.to_be_bytes());
+        let (token, anchor, leaf, lock_ref) =
+            build_direct_burn(&config, &node, &owner, 1_000_000, nonce, salt, &reason);
+        burns.push(BridgeBurnWitness {
+            token,
+            trust_base: trust_base.clone(),
+            verification: BurnVerification::Anchored(anchor),
+            lock_justification_tag: TRON_USDT_LOCK_JUSTIFICATION_TAG,
+        });
+        leaves.push(leaf);
+        lock_refs.push(lock_ref);
+    }
+    GuestInput {
+        public_values: PublicValues {
+            domain_tag: domain_tag(),
+            config_hash: config_hash(&config),
+            trust_base_hash: canonical_hash(&trust_base),
+            spent_root_old: [0; 32],
+            spent_root_new: [0; 32],
+            return_root: return_root(&leaves),
+            lock_ref_root: lock_ref_root(&lock_refs).unwrap(),
+            batch_size,
+            total_amount: sum_amounts(&leaves),
+        },
+        config,
+        return_leaves: leaves,
+        sorted_lock_refs: lock_refs,
+        witness: RelationWitness {
+            accumulator_witnesses: Vec::new(),
+            bridge_burns: burns,
+        },
+    }
+}
+
 /// A B=2 batch in which **both tokens' transitions share one anchor `UC*`**
 /// (the §11 one-quorum-check shape), instead of a separate 2-leaf tree and
 /// anchor per token. All four transitions (each token's mint + burn) are leaves
