@@ -1,6 +1,7 @@
 // Run from contracts/tron on Hardhat's in-process EVM. First prepare the two
-// wires, prove them using sp1-groth16-files, then rerun with both proof JSON files
-// in the evidence directory. Each invocation deploys at the same local addresses.
+// wires with BRIDGE_BENCH_MODE=prepare, prove them using sp1-groth16-files,
+// then rerun in settle mode with both proof JSON files in the evidence directory.
+// Each invocation deploys at the same local addresses.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -9,6 +10,7 @@ const { createRequire } = require("node:module");
 const hardhatRequire = createRequire(path.join(process.cwd(), "hardhat.config.js"));
 const { ethers, network } = hardhatRequire("hardhat");
 const { settledLog } = hardhatRequire("./scripts/relayer-eth.js");
+const { CHAIN_FAMILY, bridgeConfig } = hardhatRequire("./scripts/deploy-eth.js");
 
 const repo = path.join(__dirname, "../..");
 const out = process.env.BRIDGE_BENCH_EVIDENCE;
@@ -21,23 +23,33 @@ const hostJson = (...args) => JSON.parse(execFileSync(host, args, { encoding: "u
 async function main() {
   assert.equal(network.name, "hardhat");
   assert(out && host, "set BRIDGE_BENCH_EVIDENCE and BRIDGE_BENCH_HOST");
+  const mode = process.env.BRIDGE_BENCH_MODE ?? "settle";
+  assert(["prepare", "settle"].includes(mode), "BRIDGE_BENCH_MODE must be prepare or settle");
+  const proofs = mode === "settle" ? [1, 2].map(index => {
+    const proof = read(file(`batch-${index}.proof.json`));
+    assert.equal(proof.proof_mode, "groth16", `batch ${index} must have a Groth16 proof`);
+    assert(ethers.getBytes(proof.proof_bytes).length > 0, `batch ${index} has an empty proof`);
+    return proof;
+  }) : [];
   fs.mkdirSync(out, { recursive: true });
-  const sample = read(path.join(repo, "protocol/vectors/config/config-00.json")).in;
   const [admin, recipient] = await ethers.getSigners();
   const asset = await ethers.deployContract("MockTRC20");
   const verifier = await ethers.deployContract("SP1Verifier");
   const predicted = ethers.getCreateAddress({ from: admin.address, nonce: await ethers.provider.getTransactionCount(admin.address) });
+  const chainId = Number((await ethers.provider.getNetwork()).chainId);
+  const deploymentConfig = bridgeConfig(chainId, await asset.getAddress(), predicted);
   json("config-input.json", {
-    source_chain_id: Number((await ethers.provider.getNetwork()).chainId),
-    chain_family: "evm", asset: await asset.getAddress(), vault: predicted,
-    reason_tag: sample.reason_tag, lock_domain: sample.lock_domain, nullifier_domain: sample.nullifier_domain,
+    source_chain_id: chainId,
+    chain_family: CHAIN_FAMILY, asset: deploymentConfig.asset, vault: predicted,
+    reason_tag: deploymentConfig.reasonTag, lock_domain: deploymentConfig.lockDomain,
+    nullifier_domain: deploymentConfig.nullifierDomain,
   });
   const cfg = hostJson("emit-config", file("config-input.json"));
+  assert.equal(cfg.chain_family, "eip155");
+  assert.equal(cfg.token_type, deploymentConfig.tokenType);
+  assert.equal(cfg.coin_id, deploymentConfig.coinId);
   const key = fs.readFileSync(path.join(repo, "prover/guest-elf/bridge-return-sp1-guest.vkey"), "utf8").trim();
-  const vault = await ethers.deployContract("UnicityBridgeVault", [[
-    cfg.source_chain_id, cfg.vault, cfg.asset, cfg.token_type, cfg.coin_id,
-    cfg.reason_tag, cfg.lock_domain, cfg.nullifier_domain,
-  ], await verifier.getAddress(), key, admin.address, false]);
+  const vault = await ethers.deployContract("UnicityBridgeVault", [deploymentConfig, await verifier.getAddress(), key, admin.address, false]);
   assert.equal(await vault.CONFIG_HASH(), cfg.config_hash);
   assert.equal(await vault.VKEY(), key);
   assert.equal(await vault.spentRoot(), ethers.ZeroHash);
@@ -55,13 +67,13 @@ async function main() {
     json(`batch-${index + 1}.fixture.json`, batch);
     fs.writeFileSync(file(`batch-${index + 1}.wire`), ethers.getBytes(batch.guest_wire_input));
   }
-  if (!fs.existsSync(file("batch-1.proof.json")) || !fs.existsSync(file("batch-2.proof.json"))) return;
+  if (mode === "prepare") return;
 
   await (await vault.setTrustBaseAllowed(first.public_values.trust_base_hash, true)).wait();
   const results = [];
   const calls = [];
   for (const [index, batch] of batches.entries()) {
-    const proof = read(file(`batch-${index + 1}.proof.json`));
+    const proof = proofs[index];
     assert.equal(proof.vkey, key);
     const seed = batch.lock_seed;
     await (await asset.mint(admin.address, seed.amount)).wait();
