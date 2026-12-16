@@ -359,12 +359,12 @@ fn emit_settlement(
                 "fee_amount": h(&leaf.fee_amount),
                 "deadline": leaf.deadline,
             },
-            "lock_ref": { "nonce": lref.nonce, "digest": h(&lref.digest) },
+            "lock_ref": { "nonce": h(&lref.nonce), "digest": h(&lref.digest) },
             "lock_seed": {
                 "amount": amount,
                 "unicity_token_id": h(unicity_token_id),
                 "recipient_commitment": h(recipient_commitment.data()),
-                "nonce": lref.nonce,
+                "nonce": h(&lref.nonce),
             },
         }))
         .expect("serialize settlement")
@@ -508,12 +508,12 @@ fn emit_settlement_continued(input_path: Option<String>) -> bridge_return_host::
                 "fee_amount": h(&leaf.fee_amount),
                 "deadline": leaf.deadline,
             },
-            "lock_ref": { "nonce": lref.nonce, "digest": h(&lref.digest) },
+            "lock_ref": { "nonce": h(&lref.nonce), "digest": h(&lref.digest) },
             "lock_seed": {
                 "amount": amount,
                 "unicity_token_id": h(mint.token_id().bytes()),
                 "recipient_commitment": h(sha256(&mint.recipient().to_cbor()).data()),
-                "nonce": lref.nonce,
+                "nonce": h(&lref.nonce),
             },
         }))
         .expect("serialize settlement")
@@ -599,12 +599,12 @@ fn emit_settlement_b2(
             "fee_amount": h(&leaf.fee_amount),
             "deadline": leaf.deadline,
         }));
-        lock_refs.push(serde_json::json!({ "nonce": lref.nonce, "digest": h(&lref.digest) }));
+        lock_refs.push(serde_json::json!({ "nonce": h(&lref.nonce), "digest": h(&lref.digest) }));
         lock_seeds.push(serde_json::json!({
             "amount": amount,
             "unicity_token_id": h(mint.token_id().bytes()),
             "recipient_commitment": h(sha256(&mint.recipient().to_cbor()).data()),
-            "nonce": lref.nonce,
+            "nonce": h(&lref.nonce),
         }));
     }
     println!(

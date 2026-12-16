@@ -689,7 +689,7 @@ mod tests {
             burn: Burn {
                 id: id.to_string(),
                 trust_base_hash: hex32(&[1; 32]),
-                lock_nonces: vec![nonce],
+                lock_nonces: vec![bridge_return_core::u256_from_u64(nonce)],
                 leaf: leaf(nullifier),
                 wire_input: vec![nullifier_byte; 8],
             },

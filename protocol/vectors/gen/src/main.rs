@@ -1,5 +1,5 @@
 //! Reference generator for the Unicity bridge cross-stack conformance vectors.
-//! `BRIDGE_PROTO_VERSION = 2`. See ../../interop.md.
+//! `BRIDGE_PROTO_VERSION = 3`. See ../../interop.md.
 //!
 //! Implemented (unambiguous hash / ABI / CBOR derivations): `config`, `lock`,
 //! `reason`, `nullifier`, `public`. Stubbed (need the SDK SMT / token relation):
@@ -70,7 +70,7 @@ fn main() {
     // ---- lock ----------------------------------------------------------------
     let recipient_cbor = vec![0xa2u8, 0x01, 0x58, 0x21, 0x03]; // placeholder predicate CBOR
     let lock = LockRecord {
-        nonce: 7,
+        nonce: u256(7),
         amount: u256(1_000_000), // 1 USDT (6 decimals)
         unicity_token_id: hash::sha256(b"example-unicity-token-id"),
         recipient_commitment: derive::recipient_commitment(&recipient_cbor),
@@ -79,7 +79,7 @@ fn main() {
     write(&base, "lock", "lock-00.json", Obj::new()
         .str("description", "LockRecord -> recipientCommitment + lockDigest (00 §3); lockDigest = keccak256(abi.encode(...))")
         .obj("in", Obj::new()
-            .num("nonce", lock.nonce)
+            .num("nonce", 7)
             .hex("amount", &lock.amount)
             .hex("unicity_token_id", &lock.unicity_token_id)
             .hex("recipient_cbor", &recipient_cbor)
@@ -88,6 +88,42 @@ fn main() {
             .hex("recipient_commitment", &lock.recipient_commitment)
             .hex("lock_digest", &lock_digest))
         .render());
+
+    let mut first_wide_nonce = [0; 32];
+    first_wide_nonce[23] = 1;
+    let txid = [0x77; 32];
+    for (index, nonce) in [u256(u64::MAX.into()), first_wide_nonce, [0xff; 32]].into_iter().enumerate() {
+        let amount = u64::MAX;
+        let wide = LockRecord { nonce, amount: u256(amount.into()), ..lock };
+        let digest = derive::lock_digest(&cfg, &wide);
+        let lock_ref_root = derive::lock_ref_root(&[LockRef { nonce, digest }]);
+        let mut reason = cbor::tag(1_330_002);
+        reason.extend(cbor::array_header(8));
+        reason.extend(cbor::uint(1));
+        reason.extend(cbor::uint(cfg.source_chain_id));
+        reason.extend(cbor::bytes(&cfg.vault));
+        reason.extend(cbor::bytes(&cfg.asset));
+        reason.extend(cbor::bytes(&txid));
+        reason.extend(cbor::uint(3));
+        reason.extend(cbor::uint(amount));
+        reason.extend(cbor::uint256(&nonce));
+        write(&base, "lock", &format!("lock-{:02}.json", index + 1), Obj::new()
+            .str("description", "Maximum admitted lock amount with a boundary uint256 nonce")
+            .obj("in", Obj::new()
+                .hex("nonce", &nonce)
+                .hex("amount", &wide.amount)
+                .hex("txid", &txid)
+                .num("log_index", 3)
+                .hex("unicity_token_id", &lock.unicity_token_id)
+                .hex("recipient_cbor", &recipient_cbor)
+                .hex("config_hash", &cfg_hash))
+            .obj("out", Obj::new()
+                .hex("recipient_commitment", &lock.recipient_commitment)
+                .hex("lock_digest", &digest)
+                .hex("lock_ref_root", &lock_ref_root)
+                .hex("justification_cbor", &reason))
+            .render());
+    }
 
     // ---- reason --------------------------------------------------------------
     let reason = ReasonParams {
@@ -161,11 +197,11 @@ fn main() {
     let refs = vec![
         // intentionally unsorted to exercise the sort-by-nonce rule
         LockRef {
-            nonce: 7,
+            nonce: u256(7),
             digest: lock_digest,
         },
         LockRef {
-            nonce: 3,
+            nonce: u256(3),
             digest: hash::sha256(b"another-lock-digest"),
         },
     ];
@@ -196,7 +232,7 @@ fn main() {
     };
     let ref_json = |r: &LockRef| {
         Obj::new()
-            .num("nonce", r.nonce)
+            .num("nonce", u64::from_be_bytes(r.nonce[24..].try_into().unwrap()))
             .hex("digest", &r.digest)
             .render_inline()
     };

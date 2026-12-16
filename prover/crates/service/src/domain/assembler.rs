@@ -86,7 +86,7 @@ pub enum AssembleError {
 
 struct Merge {
     template: Option<(BridgeConfig, PublicValues)>,
-    taken: HashSet<u64>,
+    taken: HashSet<bridge_return_core::U256>,
     leaves: Vec<ReturnLeaf>,
     lock_refs: Vec<SourceLockRef>,
     burns: Vec<bridge_return_guest::BridgeBurnWitness>,

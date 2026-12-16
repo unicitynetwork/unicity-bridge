@@ -60,7 +60,7 @@ pub fn config_hash(c: &Config) -> [u8; 32] {
 
 /// Bridge-in lock record (00 §3). `asset/tokenType/coinId` come from `Config`.
 pub struct LockRecord {
-    pub nonce: u64,
+    pub nonce: [u8; 32],
     pub amount: [u8; 32],
     pub unicity_token_id: [u8; 32],
     pub recipient_commitment: [u8; 32],
@@ -72,7 +72,7 @@ pub fn lock_digest(c: &Config, r: &LockRecord) -> [u8; 32] {
         Val::Str(DOMAIN_LOCK),
         Val::U64(c.source_chain_id),
         Val::Addr(c.vault),
-        Val::U256(u256(r.nonce)),
+        Val::U256(r.nonce),
         Val::Addr(c.asset),
         Val::B32(c.token_type),
         Val::B32(c.coin_id),
@@ -160,7 +160,7 @@ pub fn return_root(leaves: &[ReturnLeaf]) -> [u8; 32] {
 
 /// One source lock reference (00 §7).
 pub struct LockRef {
-    pub nonce: u64,
+    pub nonce: [u8; 32],
     pub digest: [u8; 32],
 }
 
@@ -175,7 +175,7 @@ pub fn lock_ref_root(refs: &[LockRef]) -> [u8; 32] {
     let mut buf = Vec::new();
     for r in sorted {
         buf.extend(abi::pack_words(&[
-            Val::U256(u256(r.nonce)),
+            Val::U256(r.nonce),
             Val::B32(r.digest),
         ]));
     }
@@ -213,13 +213,6 @@ pub fn public_values_abi(p: &PublicValues) -> Vec<u8> {
         Val::U32(p.batch_size),
         Val::U256(p.total_amount),
     ])
-}
-
-/// 32-byte big-endian representation of a small unsigned integer.
-pub fn u256(n: u64) -> [u8; 32] {
-    let mut w = [0u8; 32];
-    w[24..].copy_from_slice(&n.to_be_bytes());
-    w
 }
 
 /// Strip leading zero bytes (minimal big-endian); zero becomes the empty string.

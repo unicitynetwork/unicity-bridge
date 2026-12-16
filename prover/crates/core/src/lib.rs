@@ -2,7 +2,7 @@
 //!
 //! This crate implements the prover-side subset of
 //! `protocol/interop.md` for
-//! `BRIDGE_PROTO_VERSION = 2`.
+//! `BRIDGE_PROTO_VERSION = 3`.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
@@ -15,7 +15,7 @@ mod hash;
 
 use alloc::vec::Vec;
 
-pub const BRIDGE_PROTO_VERSION: u32 = 2;
+pub const BRIDGE_PROTO_VERSION: u32 = 3;
 
 pub const DOMAIN_CONFIG: &str = "unicity-bridge-return-config:v1";
 pub const DOMAIN_LOCK: &str = "unicity-bridge-lock:v1";
@@ -41,7 +41,7 @@ pub struct BridgeConfig {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LockRecord {
-    pub nonce: u64,
+    pub nonce: U256,
     pub amount: U256,
     pub unicity_token_id: Bytes32,
     pub recipient_commitment: Bytes32,
@@ -69,7 +69,7 @@ pub struct ReturnLeaf {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SourceLockRef {
-    pub nonce: u64,
+    pub nonce: U256,
     pub digest: Bytes32,
 }
 
@@ -166,7 +166,7 @@ pub fn lock_digest(config: &BridgeConfig, record: &LockRecord) -> Bytes32 {
         abi::Val::Str(DOMAIN_LOCK),
         abi::Val::U64(config.source_chain_id),
         abi::Val::Addr(config.vault),
-        abi::Val::U256(u256_from_u64(record.nonce)),
+        abi::Val::U256(record.nonce),
         abi::Val::Addr(config.asset),
         abi::Val::B32(config.token_type),
         abi::Val::B32(config.coin_id),
@@ -246,7 +246,7 @@ pub fn lock_ref_root(refs: &[SourceLockRef]) -> Result<Bytes32> {
         }
         prev = Some(lock_ref.nonce);
         buf.extend(abi::pack_words(&[
-            abi::Val::U256(u256_from_u64(lock_ref.nonce)),
+            abi::Val::U256(lock_ref.nonce),
             abi::Val::B32(lock_ref.digest),
         ]));
     }

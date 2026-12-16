@@ -29,6 +29,7 @@ export function keccak256(input: Uint8Array): Uint8Array {
 
 /** 32-byte big-endian word for a small unsigned integer. */
 function wordU(n: bigint): Uint8Array {
+  if (n < 0n || n >= (1n << 256n)) throw new Error("ABI value exceeds uint256");
   const w = new Uint8Array(32);
   for (let i = 0; i < 32 && n > 0n; i++) {
     w[31 - i] = Number(n & 0xffn);

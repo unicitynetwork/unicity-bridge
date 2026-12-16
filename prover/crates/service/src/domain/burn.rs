@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use bridge_return_core::U256;
 use bridge_return_guest::{wire, GuestInput};
 use serde::{Deserialize, Serialize};
 
@@ -10,10 +11,29 @@ use crate::store::{hex32, LeafHex, LockRefHex, ReturnRecord, ReturnStatus};
 pub struct Burn {
     pub id: String,
     pub trust_base_hash: String,
-    pub lock_nonces: Vec<u64>,
+    #[serde(deserialize_with = "deserialize_lock_nonces")]
+    pub lock_nonces: Vec<U256>,
     pub leaf: LeafHex,
     #[serde(with = "super::hex_bytes")]
     pub wire_input: Vec<u8>,
+}
+
+// Journals written before wide nonces stored each nonce as a JSON number.
+fn deserialize_lock_nonces<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<U256>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StoredNonce {
+        Narrow(u64),
+        Word(U256),
+    }
+
+    Ok(Vec::<StoredNonce>::deserialize(d)?
+        .into_iter()
+        .map(|nonce| match nonce {
+            StoredNonce::Narrow(value) => bridge_return_core::u256_from_u64(value),
+            StoredNonce::Word(value) => value,
+        })
+        .collect())
 }
 
 impl Burn {
@@ -39,7 +59,7 @@ impl Burn {
         self.trust_base_hash == other.trust_base_hash
     }
 
-    pub fn nonces_disjoint(&self, taken: &HashSet<u64>) -> bool {
+    pub fn nonces_disjoint(&self, taken: &HashSet<U256>) -> bool {
         self.lock_nonces.iter().all(|n| !taken.contains(n))
     }
 
@@ -136,11 +156,19 @@ mod tests {
     }
 
     #[test]
+    fn replays_legacy_numeric_lock_nonces() {
+        let expected = queued_return(None).burn;
+        let mut stored = serde_json::to_value(&expected).unwrap();
+        stored["lockNonces"] = serde_json::json!([7]);
+        assert_eq!(serde_json::from_value::<Burn>(stored).unwrap(), expected);
+    }
+
+    #[test]
     fn burn_from_b1_fixture_reads_nonce_trust_base_and_leaf() {
         let fixture = build_b1_direct_bridge_fixture();
         let wire = wire::encode_guest_input(&fixture.input);
         let burn = Burn::from_input("r1".to_string(), &fixture.input, wire.clone());
-        assert_eq!(burn.lock_nonces, vec![7]);
+        assert_eq!(burn.lock_nonces, vec![bridge_return_core::u256_from_u64(7)]);
         assert_eq!(
             burn.trust_base_hash,
             hex32(&fixture.input.public_values.trust_base_hash)
@@ -150,8 +178,8 @@ mod tests {
             hex32(&fixture.input.return_leaves[0].nullifier)
         );
         assert_eq!(burn.size(), wire.len());
-        assert!(burn.nonces_disjoint(&HashSet::from([9])));
-        assert!(!burn.nonces_disjoint(&HashSet::from([7])));
+        assert!(burn.nonces_disjoint(&HashSet::from([bridge_return_core::u256_from_u64(9)])));
+        assert!(!burn.nonces_disjoint(&HashSet::from([bridge_return_core::u256_from_u64(7)])));
     }
 
     #[test]

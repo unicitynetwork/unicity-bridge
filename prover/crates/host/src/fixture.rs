@@ -1505,7 +1505,7 @@ fn return_leaf_json(leaf: &ReturnLeaf) -> serde_json::Value {
 
 fn lock_ref_json(lock_ref: &SourceLockRef) -> serde_json::Value {
     json!({
-        "nonce": lock_ref.nonce,
+        "nonce": hex0(&lock_ref.nonce),
         "digest": hex0(&lock_ref.digest),
     })
 }

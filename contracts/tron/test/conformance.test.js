@@ -24,7 +24,7 @@ describe("protocol/vectors conformance (config/lock/public)", () => {
 
   it("BRIDGE_PROTO_VERSION matches the pinned vectors version", () => {
     const version = fs.readFileSync(path.join(VECTORS, "VERSION"), "utf8").trim();
-    expect(version).to.equal("2");
+    expect(version).to.equal("3");
   });
 
   it("config -> configHash (00 §2)", async () => {
@@ -43,22 +43,27 @@ describe("protocol/vectors conformance (config/lock/public)", () => {
     expect(await harness.configHash(cfg)).to.equal(out.config_hash);
   });
 
-  it("lock -> lockDigest (00 §3)", async () => {
-    const cfg = loadVector("config", "config-00.json");
-    const lk = loadVector("lock", "lock-00.json");
-    const digest = await harness.lockDigest(
-      BigInt(cfg.in.source_chain_id),
-      cfg.in.vault,
-      BigInt(lk.in.nonce),
-      cfg.in.asset,
-      cfg.out.token_type,
-      cfg.out.coin_id,
-      BigInt(lk.in.amount),
-      lk.in.unicity_token_id,
-      lk.out.recipient_commitment
-    );
-    expect(digest).to.equal(lk.out.lock_digest);
-  });
+  for (const name of ["lock-00", "lock-01", "lock-02", "lock-03"]) {
+    it(`${name} -> lockDigest and lockRefRoot`, async () => {
+      const cfg = loadVector("config", "config-00.json");
+      const lk = loadVector("lock", `${name}.json`);
+      const digest = await harness.lockDigest(
+        BigInt(cfg.in.source_chain_id),
+        cfg.in.vault,
+        BigInt(lk.in.nonce),
+        cfg.in.asset,
+        cfg.out.token_type,
+        cfg.out.coin_id,
+        BigInt(lk.in.amount),
+        lk.in.unicity_token_id,
+        lk.out.recipient_commitment
+      );
+      expect(digest).to.equal(lk.out.lock_digest);
+      if (lk.out.lock_ref_root) {
+        expect(await harness.lockRefRoot([[BigInt(lk.in.nonce), digest]])).to.equal(lk.out.lock_ref_root);
+      }
+    });
+  }
 
   it("public -> domainTag / returnRoot / lockRefRoot / PublicValues ABI (00 §7)", async () => {
     const p = loadVector("public", "public-00.json");

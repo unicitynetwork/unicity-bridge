@@ -97,7 +97,11 @@ impl From<ReturnLeaf> for LeafHex {
 impl From<SourceLockRef> for LockRefHex {
     fn from(r: SourceLockRef) -> Self {
         Self {
-            nonce: format!("0x{:x}", r.nonce),
+            nonce: {
+                let digits = hex::encode(r.nonce);
+                let minimal = digits.trim_start_matches('0');
+                format!("0x{}", if minimal.is_empty() { "0" } else { minimal })
+            },
             digest: hex32(&r.digest),
         }
     }

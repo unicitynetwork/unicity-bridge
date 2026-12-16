@@ -61,7 +61,7 @@ async function main() {
       if (nonce !== BigInt(seed.nonce)) throw new Error(`nextNonce ${nonce} != seed nonce ${seed.nonce}; use a fresh vault`);
       console.log(`lock nonce ${seed.nonce}:`, (await receipt(await v.lock(String(seed.amount), seed.unicity_token_id, seed.recipient_commitment).send({ feeLimit: 300_000_000 })))?.receipt?.result);
       const onchain = norm(await v.lockDigest(String(seed.nonce)).call());
-      const expected = S.lock_refs.find((r) => Number(r.nonce) === Number(seed.nonce)).digest;
+      const expected = S.lock_refs.find((r) => BigInt(r.nonce) === BigInt(seed.nonce)).digest;
       const match = onchain.toLowerCase() === expected.toLowerCase();
       ok = ok && match;
       console.log(`  lockDigest[${seed.nonce}] ${match ? "MATCH ✅" : "MISMATCH ❌"}`);

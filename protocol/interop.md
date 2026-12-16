@@ -7,7 +7,7 @@ not fixed here. It refines [`../ZK_BACK3.md`](../ZK_BACK3.md) §2, §5, §14 and
 yellowpaper `appendix-bridging.tex` "Shared Parameters" table into a frozen,
 testable form.
 
-**Version:** `BRIDGE_PROTO_VERSION = 2` — decisions below are fixed; vectors are
+**Version:** `BRIDGE_PROTO_VERSION = 3` — decisions below are fixed; vectors are
 published at M0. Every repo pins this constant; the conformance vectors are tagged
 with it.
 

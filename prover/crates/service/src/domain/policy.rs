@@ -55,7 +55,7 @@ impl BatchPolicy {
 
     fn select(&self, due: &[&Return]) -> Vec<String> {
         let seed = due[0];
-        let mut taken: HashSet<u64> = seed.burn.lock_nonces.iter().copied().collect();
+        let mut taken: HashSet<_> = seed.burn.lock_nonces.iter().copied().collect();
         let mut bytes = seed.burn.size();
         let mut chosen = vec![seed.burn.id.clone()];
         for candidate in &due[1..] {
@@ -111,7 +111,11 @@ mod tests {
             burn: Burn {
                 id: id.to_string(),
                 trust_base_hash: trust.to_string(),
-                lock_nonces: nonces.to_vec(),
+                lock_nonces: nonces
+                    .iter()
+                    .copied()
+                    .map(bridge_return_core::u256_from_u64)
+                    .collect(),
                 leaf: LeafHex {
                     nullifier: format!("0x{id}"),
                     recipient: "0x".to_string(),

@@ -50,7 +50,7 @@ function configFromVector(): BridgeConfig {
 
 test('VERSION matches the pinned vectors', () => {
   const v = readFileSync(new URL('../../../protocol/vectors/VERSION', import.meta.url), 'utf8').trim();
-  assert.equal(v, '2');
+  assert.equal(v, '3');
 });
 
 test('config -> configHash (00 §2)', () => {
@@ -58,26 +58,29 @@ test('config -> configHash (00 §2)', () => {
   eqHex(configHash(configFromVector()), c.out.config_hash);
 });
 
-test('lock -> recipientCommitment + lockDigest (00 §3)', () => {
-  const cfg = configFromVector();
-  const lk = vector('lock', 'lock-00.json');
+for (const name of ['lock-00', 'lock-01', 'lock-02', 'lock-03']) {
+  test(`${name} -> recipientCommitment, lockDigest and lockRefRoot`, () => {
+    const cfg = configFromVector();
+    const lk = vector('lock', `${name}.json`);
 
-  // recipientCommitment = SHA256(recipient predicate CBOR)
-  eqHex(recipientCommitment(hx(lk.in.recipient_cbor)), lk.out.recipient_commitment);
+    // recipientCommitment = SHA256(recipient predicate CBOR)
+    eqHex(recipientCommitment(hx(lk.in.recipient_cbor)), lk.out.recipient_commitment);
 
-  const digest = lockDigest({
-    sourceChainId: cfg.sourceChainId,
-    vault: cfg.vault,
-    nonce: BigInt(lk.in.nonce),
-    asset: cfg.asset,
-    tokenType: cfg.tokenType,
-    coinId: cfg.coinId,
-    amount: BigInt(lk.in.amount),
-    unicityTokenId: hx(lk.in.unicity_token_id),
-    recipientCommitment: hx(lk.out.recipient_commitment),
+    const digest = lockDigest({
+      sourceChainId: cfg.sourceChainId,
+      vault: cfg.vault,
+      nonce: BigInt(lk.in.nonce),
+      asset: cfg.asset,
+      tokenType: cfg.tokenType,
+      coinId: cfg.coinId,
+      amount: BigInt(lk.in.amount),
+      unicityTokenId: hx(lk.in.unicity_token_id),
+      recipientCommitment: hx(lk.out.recipient_commitment),
+    });
+    eqHex(digest, lk.out.lock_digest);
+    if (lk.out.lock_ref_root) eqHex(lockRefRoot([{ nonce: BigInt(lk.in.nonce), digest }]), lk.out.lock_ref_root);
   });
-  eqHex(digest, lk.out.lock_digest);
-});
+}
 
 test('reason -> canonical CBOR + reasonHash (00 §4)', () => {
   const cfg = configFromVector();

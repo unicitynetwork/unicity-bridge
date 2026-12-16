@@ -1,5 +1,6 @@
 import { CborDeserializer } from '@unicitylabs/state-transition-sdk/lib/serialization/cbor/CborDeserializer.js';
 import { CborSerializer } from '@unicitylabs/state-transition-sdk/lib/serialization/cbor/CborSerializer.js';
+import { CborReader } from './bridge-back/cbor.js';
 
 /**
  * CBOR tag of the bridge lock justification, the same on every source chain:
@@ -9,6 +10,34 @@ import { CborSerializer } from '@unicitylabs/state-transition-sdk/lib/serializat
 export const BRIDGE_LOCK_JUSTIFICATION_TAG = 1330002n;
 
 const VERSION = 1n;
+const MAX_LOCK_NONCE = (1n << 256n) - 1n;
+
+function encodeLockNonce(nonce: bigint): Uint8Array {
+  if (nonce <= MAX_LOCK_AMOUNT) return CborSerializer.encodeUnsignedInteger(nonce);
+
+  const magnitude: number[] = [];
+  for (let value = nonce; value > 0n; value >>= 8n) {
+    magnitude.push(Number(value & 0xffn));
+  }
+  return CborSerializer.encodeTag(2n, CborSerializer.encodeByteString(Uint8Array.from(magnitude.reverse())));
+}
+
+function decodeLockNonce(bytes: Uint8Array): bigint {
+  const reader = new CborReader(bytes);
+  if (bytes[0] >> 5 === 0) {
+    const nonce = reader.readUint();
+    if (!reader.done) throw new Error('Invalid lock nonce encoding');
+    return nonce;
+  }
+  if (reader.readTag() !== 2n) throw new Error('Invalid lock nonce tag');
+  const magnitude = reader.readBytes();
+  if (!reader.done || magnitude.length < 9 || magnitude.length > 32 || magnitude[0] === 0) {
+    throw new Error('Invalid lock nonce magnitude');
+  }
+  let nonce = 0n;
+  for (const byte of magnitude) nonce = (nonce << 8n) | BigInt(byte);
+  return nonce;
+}
 
 /** The largest amount a lock may carry: the justification and the return relation hold it as uint64. */
 export const MAX_LOCK_AMOUNT = (1n << 64n) - 1n;
@@ -45,6 +74,7 @@ export class BridgeLockJustification {
 
   public constructor(public readonly data: BridgeLockJustificationData) {
     assertLockAmount(data.amount);
+    if (data.nonce < 0n || data.nonce > MAX_LOCK_NONCE) throw new Error('bridge lock nonce exceeds uint256');
   }
 
   public toCBOR(): Uint8Array {
@@ -59,7 +89,7 @@ export class BridgeLockJustification {
         CborSerializer.encodeByteString(d.txid),
         CborSerializer.encodeUnsignedInteger(d.logIndex),
         CborSerializer.encodeUnsignedInteger(d.amount),
-        CborSerializer.encodeUnsignedInteger(d.nonce),
+        encodeLockNonce(d.nonce),
       ),
     );
   }
@@ -81,7 +111,7 @@ export class BridgeLockJustification {
       txid: CborDeserializer.decodeByteString(items[4]),
       logIndex: Number(CborDeserializer.decodeUnsignedInteger(items[5])),
       amount: CborDeserializer.decodeUnsignedInteger(items[6]),
-      nonce: CborDeserializer.decodeUnsignedInteger(items[7]),
+      nonce: decodeLockNonce(items[7]),
     });
   }
 }

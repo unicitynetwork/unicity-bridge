@@ -1,0 +1,5 @@
+{
+  "description": "Maximum admitted lock amount with a boundary uint256 nonce",
+  "in": { "nonce": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "amount": "0x000000000000000000000000000000000000000000000000ffffffffffffffff", "txid": "0x7777777777777777777777777777777777777777777777777777777777777777", "log_index": 3, "unicity_token_id": "0x730cc92ee0fa6ec313f59967f58e87d47fcbdbe7d081c1d42133f3d07c863a75", "recipient_cbor": "0xa201582103", "config_hash": "0x37a65e2528318456d13bf35858e22270e1b9128151702a4556469e4f2ac183ce" },
+  "out": { "recipient_commitment": "0x50e90a6193b9b714d2f1dd879da6793506b63e9ec356ac077fccaf650b799b19", "lock_digest": "0xf56e646840898ea4131b0b7483a265f75b034017c2bdb17de0bbac157edf3985", "lock_ref_root": "0x5dda233dfaf5c2d7a44dda64bf4bbd28dda2d39def1a33930d0090c62c339b43", "justification_cbor": "0xda00144b5288011a2b6653dc5400000000000000000000000000000000000000a154a614f803b6fd780986a42c78ec9c7f77e6ded13c58207777777777777777777777777777777777777777777777777777777777777777031bffffffffffffffffc25820ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" }
+}

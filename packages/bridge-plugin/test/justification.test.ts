@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -39,7 +40,7 @@ test('the tag is the allocated bridge tag', () => {
   assert.equal(BRIDGE_LOCK_JUSTIFICATION_TAG, 1330002n);
 });
 
-test('the amount is at most uint64, the width the justification and the return relation carry', () => {
+test('the amount respects the vault’s uint64 admission limit', () => {
   const make = (amount: bigint) =>
     new BridgeLockJustification({
       chainId: 1,
@@ -54,3 +55,15 @@ test('the amount is at most uint64, the width the justification and the return r
   assert.equal(BridgeLockJustification.fromCBOR(make(MAX_LOCK_AMOUNT).toCBOR()).data.amount, MAX_LOCK_AMOUNT);
   assert.throws(() => make(MAX_LOCK_AMOUNT + 1n), /uint64/);
 });
+
+for (const name of ['lock-01', 'lock-02', 'lock-03']) {
+  test(`${name} decodes and re-encodes the source lock justification`, () => {
+    const vector = JSON.parse(readFileSync(new URL(`../../../protocol/vectors/lock/${name}.json`, import.meta.url), 'utf8'));
+    const bytes = Uint8Array.from(Buffer.from(vector.out.justification_cbor.slice(2), 'hex'));
+    const decoded = BridgeLockJustification.fromCBOR(bytes);
+    assert.equal(decoded.data.amount, BigInt(vector.in.amount));
+    assert.equal(decoded.data.nonce, BigInt(vector.in.nonce));
+    assert.deepEqual(decoded.toCBOR(), bytes);
+    assert.throws(() => new BridgeLockJustification({ ...decoded.data, nonce: 1n << 256n }), /uint256/);
+  });
+}

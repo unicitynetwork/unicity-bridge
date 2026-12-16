@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use bridge_return_core::{
-    BridgeConfig, BridgeCoreError, PublicValues, Result, ReturnLeaf, SourceLockRef,
+    u256_from_u64, BridgeConfig, BridgeCoreError, PublicValues, Result, ReturnLeaf, SourceLockRef,
 };
 use bridge_return_sdk_ext::accumulator::{
     NonMembershipTerminal, NonMembershipWitness, SmtProofStep,
@@ -15,12 +15,22 @@ use unicity_token::transaction::Token;
 
 use crate::{BridgeBurnWitness, BurnVerification, GuestInput, RelationWitness};
 
-// v2 adds the per-burn verification mode tag (anchored vs certified).
-const WIRE_VERSION: u32 = 2;
+// Keep emitting v2 for narrow nonces so existing queued input bytes remain stable.
+const WIRE_NARROW_NONCES: u32 = 2;
+const WIRE_WIDE_NONCES: u32 = 3;
 
 pub fn encode_guest_input(input: &GuestInput) -> Vec<u8> {
     let mut out = Vec::new();
-    put_u32(&mut out, WIRE_VERSION);
+    let wide_nonces = input
+        .sorted_lock_refs
+        .iter()
+        .any(|r| r.nonce[..24] != [0; 24]);
+    let version = if wide_nonces {
+        WIRE_WIDE_NONCES
+    } else {
+        WIRE_NARROW_NONCES
+    };
+    put_u32(&mut out, version);
     put_config(&mut out, &input.config);
     put_public_values(&mut out, &input.public_values);
     put_len(&mut out, input.return_leaves.len());
@@ -29,7 +39,13 @@ pub fn encode_guest_input(input: &GuestInput) -> Vec<u8> {
     }
     put_len(&mut out, input.sorted_lock_refs.len());
     for lock_ref in &input.sorted_lock_refs {
-        put_lock_ref(&mut out, lock_ref);
+        let nonce = if wide_nonces {
+            &lock_ref.nonce[..]
+        } else {
+            &lock_ref.nonce[24..]
+        };
+        out.extend_from_slice(nonce);
+        out.extend_from_slice(&lock_ref.digest);
     }
     put_len(&mut out, input.witness.accumulator_witnesses.len());
     for witness in &input.witness.accumulator_witnesses {
@@ -44,13 +60,14 @@ pub fn encode_guest_input(input: &GuestInput) -> Vec<u8> {
 
 pub fn decode_guest_input(bytes: &[u8]) -> Result<GuestInput> {
     let mut cursor = Cursor::new(bytes);
-    if cursor.u32()? != WIRE_VERSION {
+    let version = cursor.u32()?;
+    if !matches!(version, WIRE_NARROW_NONCES | WIRE_WIDE_NONCES) {
         return Err(BridgeCoreError::WireDecodeFailed);
     }
     let config = cursor.config()?;
     let public_values = cursor.public_values()?;
     let return_leaves = cursor.vec(Cursor::return_leaf)?;
-    let sorted_lock_refs = cursor.vec(Cursor::lock_ref)?;
+    let sorted_lock_refs = cursor.vec(|cursor| cursor.lock_ref(version))?;
     let accumulator_witnesses = cursor.vec(Cursor::accumulator_witness)?;
     let bridge_burns = cursor.vec(Cursor::bridge_burn)?;
     if !cursor.is_empty() {
@@ -98,11 +115,6 @@ fn put_return_leaf(out: &mut Vec<u8>, leaf: &ReturnLeaf) {
     out.extend_from_slice(&leaf.fee_recipient);
     out.extend_from_slice(&leaf.fee_amount);
     put_u64(out, leaf.deadline);
-}
-
-fn put_lock_ref(out: &mut Vec<u8>, lock_ref: &SourceLockRef) {
-    put_u64(out, lock_ref.nonce);
-    out.extend_from_slice(&lock_ref.digest);
 }
 
 fn put_accumulator_witness(out: &mut Vec<u8>, witness: &NonMembershipWitness) {
@@ -216,7 +228,7 @@ impl<'a> Cursor<'a> {
         self.take(len)
     }
 
-    fn vec<T>(&mut self, f: fn(&mut Self) -> Result<T>) -> Result<Vec<T>> {
+    fn vec<T>(&mut self, mut f: impl FnMut(&mut Self) -> Result<T>) -> Result<Vec<T>> {
         let len = usize::try_from(self.u32()?).map_err(|_| BridgeCoreError::WireDecodeFailed)?;
         let mut values = Vec::with_capacity(len);
         for _ in 0..len {
@@ -263,9 +275,13 @@ impl<'a> Cursor<'a> {
         })
     }
 
-    fn lock_ref(&mut self) -> Result<SourceLockRef> {
+    fn lock_ref(&mut self, version: u32) -> Result<SourceLockRef> {
         Ok(SourceLockRef {
-            nonce: self.u64()?,
+            nonce: if version == WIRE_NARROW_NONCES {
+                u256_from_u64(self.u64()?)
+            } else {
+                self.array()?
+            },
             digest: self.array()?,
         })
     }
