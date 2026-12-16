@@ -2,9 +2,9 @@
 
 Cross-stack **conformance vectors** for the Unicity asset bridge: the
 machine-checkable form of [`../interop.md`](../interop.md).
-One reference generator produces them; the contracts (Solidity), the TS SDK, and
-the prover (Rust) each consume them as test input. A component is "in sync" iff
-its CI reproduces every vector for its subset.
+The standalone reference generates the byte derivations and the prover host
+generates the certified token fixtures. The contracts, TypeScript SDK and Rust
+prover each check the vectors they use.
 
 **`BRIDGE_PROTO_VERSION`** is in [`VERSION`](./VERSION) (`= 5`). Every consumer
 pins it; a version skew is a CI failure.
@@ -20,14 +20,14 @@ protocol/vectors/
   reason/      *.json     # BridgeBackReason → reasonBytes + reasonHash    [implemented]
   nullifier/   *.json     # (stateId, txHash, configHash) → nullifier      [implemented]
   public/      *.json     # leaves/refs → roots; PublicValues → ABI        [implemented]
-  accumulator/ *.json     # ordered nullifier stream → roots + witnesses   [implemented]
+  accumulator/ *.json     # single-key witnesses and batch proof bytes
   value/       *.json     # wallet value payload → amount, or rejected    [implemented]
-  token/       README.md  # burned-token blobs → relation outputs          [stub → M2]
+  token/       *.json     # burned-token blobs → relation outputs
 ```
 
-Each JSON pairs explicit `in` fields with the expected `out` fields (hex). All
-six implemented groups are threaded through one coherent example deployment, so
-e.g. `nullifier-00`'s `config_hash` input equals `config-00`'s output.
+Each JSON pairs explicit `in` fields with the expected `out` fields (hex).
+The main example uses one coherent deployment, so `nullifier-00`'s
+`config_hash` input equals `config-00`'s output.
 
 ## Generate
 
@@ -50,6 +50,10 @@ cross-referenced to the `00` clause it implements.
 | Prover (Rust) | all groups |
 
 Recompute each `out` from the `in` with your implementation and assert equality.
+For `accumulator-01`, the standalone generator rebuilds both trees and
+independently encodes all five batch-proof opcodes. The host checks both roots,
+matches its builder's proof bytes, then runs the pinned proof through the v5
+guest wire with three certified burns in descending nullifier order.
 
 ## Hash policy (see `00` §1)
 

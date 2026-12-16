@@ -1,10 +1,8 @@
 //! Reference generator for the Unicity bridge cross-stack conformance vectors.
 //! `BRIDGE_PROTO_VERSION = 5`. See ../../interop.md.
 //!
-//! Implemented (unambiguous hash / ABI / CBOR derivations): `config`, `lock`,
-//! `reason`, `nullifier`, `public`. Stubbed (need the SDK SMT / token relation):
-//! `accumulator`, `token` — those directories carry a README explaining the
-//! dependency and are filled in at M2 once the Rust SDK extensions (E1–E3) land.
+//! The standalone generator covers hash, ABI, CBOR and accumulator derivations.
+//! The prover host generates the token fixtures, which require the SDK.
 //!
 //! Run: `cargo run` (in this directory). Writes one coherent example per group
 //! into ../<group>/*.json, all threaded through a single example deployment.
@@ -273,30 +271,44 @@ fn main() {
         roots.push(new_root);
         witnesses.push(witness_json(n, &against_root, &new_root, &witness));
     }
-    let nullifiers_arr = format!(
-        "[{}]",
-        nullifiers
-            .iter()
-            .map(|n| format!("\"0x{}\"", hex(n)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let roots_arr = format!(
-        "[{}]",
-        roots
-            .iter()
-            .map(|r| format!("\"0x{}\"", hex(r)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
     write(&base, "accumulator", "accumulator-00.json", Obj::new()
         .str("description", "Radix nullifier roots with terminal-leaf absence certificates for each prior root")
         .obj("in", Obj::new()
             .hex("empty_root", &accumulator::EMPTY_TREE_ROOT)
-            .raw("nullifiers", nullifiers_arr))
+            .raw("nullifiers", hash_array(&nullifiers)))
         .obj("out", Obj::new()
-            .raw("roots", roots_arr)
+            .raw("roots", hash_array(&roots))
             .raw("witnesses", format!("[{}]", witnesses.join(", "))))
+        .render());
+
+    // The host's deterministic certified burn fixture supplies these keys.
+    // Feed the reference in submission order, which differs from radix order.
+    let added = [
+        "c6e7100947f3a9cf5b6a889f2ee50ddd90f9abbd2fb4a4f8fb03e0ce41407509",
+        "78fbd303228c20a6a31b86248bcea13092f5284bc2a1e76beb0de7f0e8e3d581",
+        "604e4897fa0430c7d2c804b83ea93b6de9c9dce46419b3ef20562d8735f58162",
+    ].map(|key| unhex(key).try_into().unwrap());
+    let [a, b, c] = added;
+    let flip = |mut key: [u8; 32], bit: usize| {
+        key[bit / 8] ^= 128 >> (bit % 8);
+        key
+    };
+    let old_branch = flip(b, 24);
+    let prior = [
+        flip(a, 255), // Leaves a preserved leaf to open at a new junction.
+        old_branch, flip(old_branch, 255), // Opens a preserved junction.
+        flip(c, 255), flip(c, 20), // Leaves an opaque child at an existing junction.
+    ];
+    let (old_root, new_root, proof) = accumulator::continuation_vector(&prior, &added);
+    write(&base, "accumulator", "accumulator-01.json", Obj::new()
+        .str("description", "Canonical continuation for three certified burns in descending submission order")
+        .obj("in", Obj::new()
+            .raw("prior_nullifiers", hash_array(&prior))
+            .raw("nullifiers", hash_array(&added)))
+        .obj("out", Obj::new()
+            .hex("spent_root_old", &old_root)
+            .hex("spent_root_new", &new_root)
+            .hex("proof", &proof))
         .render());
 
     let value_amount: u64 = 1_000_000;
@@ -355,6 +367,11 @@ fn unhex(s: &str) -> Vec<u8> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("valid hex"))
         .collect()
+}
+
+fn hash_array(hashes: &[[u8; 32]]) -> String {
+    let elements: Vec<_> = hashes.iter().map(|hash| format!("\"0x{}\"", hex(hash))).collect();
+    format!("[{}]", elements.join(", "))
 }
 
 fn write(base: &Path, group: &str, file: &str, content: String) {

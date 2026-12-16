@@ -61,6 +61,7 @@ pub fn check_vectors(root: &Path) -> Result<()> {
     check_reason(&read(root, "reason/reason-00.json")?)?;
     check_nullifier(&read(root, "nullifier/nullifier-00.json")?)?;
     check_accumulator(&read(root, "accumulator/accumulator-00.json")?)?;
+    check_batch_continuation(&read(root, "accumulator/accumulator-01.json")?)?;
     check_public(
         &read(root, "public/public-00.json")?,
         &read(root, "config/config-00.json")?,
@@ -289,6 +290,49 @@ fn check_accumulator(v: &Value) -> Result<()> {
                 hex::encode(roots[idx])
             )));
         }
+    }
+    Ok(())
+}
+
+fn check_batch_continuation(v: &Value) -> Result<()> {
+    let input = &v["in"];
+    let output = &v["out"];
+    let keys = array_field(input, "nullifiers")?
+        .iter()
+        .map(|value| b32_value(value, "nullifier"))
+        .collect::<Result<Vec<_>>>()?;
+    let mut tree = NullifierTree::new();
+    for prior in array_field(input, "prior_nullifiers")? {
+        tree.insert(b32_value(prior, "prior nullifier")?)
+            .map_err(|err| HostError::Check(format!("continuation history: {err:?}")))?;
+    }
+    let (built_proof, next) = tree
+        .prove_batch(&keys)
+        .map_err(|err| HostError::Check(format!("continuation proof builder: {err:?}")))?;
+    eq_hex("continuation old root", tree.root(), output, "spent_root_old")?;
+    eq_hex("continuation new root", next.root(), output, "spent_root_new")?;
+    eq_hex_vec("continuation proof bytes", &built_proof, output, "proof")?;
+
+    let mut guest = fixture::benchmark_burns(3);
+    let mut burns: Vec<_> = guest
+        .return_leaves
+        .into_iter()
+        .zip(guest.witness.bridge_burns)
+        .collect();
+    burns.sort_unstable_by(|(left, _), (right, _)| right.nullifier.cmp(&left.nullifier));
+    if !burns.iter().map(|(leaf, _)| leaf.nullifier).eq(keys) {
+        return Err(HostError::Check("continuation burn order mismatch".into()));
+    }
+    (guest.return_leaves, guest.witness.bridge_burns) = burns.into_iter().unzip();
+    guest.public_values.return_root = return_root(&guest.return_leaves);
+    guest.public_values.spent_root_old = b32_field(output, "spent_root_old")?;
+    guest.public_values.spent_root_new = b32_field(output, "spent_root_new")?;
+    guest.witness.accumulator_proof = bytes_field(output, "proof")?;
+    let wire = bridge_return_guest::wire::encode_guest_input(&guest);
+    let result = execute_wire(&wire)
+        .map_err(|err| HostError::Check(format!("guest continuation rejected: {err:?}")))?;
+    if result.public_values != guest.public_values {
+        return Err(HostError::Check("continuation public values mismatch".into()));
     }
     Ok(())
 }

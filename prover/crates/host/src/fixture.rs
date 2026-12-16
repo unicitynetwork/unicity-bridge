@@ -479,8 +479,7 @@ pub fn build_b2_direct_bridge_fixture() -> GuestInput {
     }
 }
 
-/// Deterministic certified burn inputs for the accumulator benchmark.
-#[cfg(feature = "rsmt-bench")]
+/// Deterministic certified burns for accumulator conformance and benchmarking.
 pub fn benchmark_burns(batch_size: u32) -> GuestInput {
     let config = core_config();
     let node = signer(0x11);
