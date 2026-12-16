@@ -95,17 +95,15 @@ replaced (a re-run of a published commit builds but pushes nothing), so a
 deployment pins it; a manual run on any other ref only builds.
 `/app/sp1/vkey.txt` in the image shows the key it proves with.
 
-The image proves with the guest ELF committed in `prover/guest-elf/`, the exact
-program whose verifying key the deployed vaults hold; the image does not compile
-the guest. A build of the same guest source on another day produced a different
-ELF and so a different key, which no deployed vault accepts, so the binary is
-pinned and the source build is kept only for cutting the guest of a new vault.
+The image proves with the guest ELF committed in `prover/guest-elf/`.
+A fresh vault must pin the verifying key for that exact ELF. Building the
+same source with a different toolchain can produce a different ELF and key.
 
 Stages: `host` builds the host and service binaries with the SP1 host SDK
 (needs `protoc` and Go 1.24 for the native Groth16 library), checks the pinned
 ELF against its `sha256` file, derives the vkey from it (`vkey.json` /
-`vkey.txt`, no proving involved), checks the key against the `GUEST_DEPLOYMENT` record when supplied and runs
-`check-vectors`; `contracts` compiles the vault artifact the Node relayer
+`vkey.txt`, no proving involved), checks the key against the `GUEST_DEPLOYMENT` record when supplied,
+and runs `check-vectors`; `contracts` compiles the vault artifact the Node relayer
 reads; `runtime` carries the service, the relayer and the frozen deployment
 files. The `vkey` stage is the ELF and key alone, for `--output`.
 `guest-from-source` compiles the guest inside Succinct's image for the pinned
