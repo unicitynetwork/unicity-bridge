@@ -22,7 +22,8 @@ life.
 | Function | Used for | Why this is the efficient choice |
 |---|---|---|
 | **keccak256 over `abi.encode`** (`K`) | Everything the **vault recomputes on-chain**: `configHash`, `lockDigest`, `returnRoot`, `lockRefRoot`, `domainTag`, and the `PublicValues` ABI layout. | `KECCAK256` is a native opcode (≈30+6/word gas) — strictly cheaper on-chain than the SHA-256 precompile `0x02` (≈60+12/word), and it is native on TVM too. SP1 has an accelerated keccak syscall, so the in-circuit cost is comparable to SHA-256; the on-chain saving is the deciding factor. |
-| **SHA-256 over deterministic CBOR** (`H`) | Everything that must match the **Unicity SDK / aggregator**: `StateId`, transaction hashes, `trustBaseHash`, the nullifier and its `burnTransitionId`, and the replay accumulator (SMT). | Forced: these already exist as SHA-256/CBOR in the protocol and both SDKs and must match the Service bit-for-bit. The vault never recomputes them — it stores the accumulator *root* opaquely and emits leaves — so they cost nothing on-chain. Reusing the SDK's existing SHA-256 radix SMT for the accumulator also avoids a second tree implementation. |
+| **SHA-256 over deterministic CBOR** (`H`) | `StateId`, transaction hashes, `trustBaseHash`, `burnTransitionId`, and the nullifier. | The SDK and aggregator values must match the Service bit-for-bit. The bridge uses the same CBOR hashing convention for its burn identifiers. |
+| **SHA-256 over raw bytes** | Replay accumulator leaves and nodes ([§6](#6-replay-accumulator-nullifier-smt)). | The prover and off-chain builders compute these hashes. The vault stores the root and emits the public nullifiers needed to rebuild it. |
 
 This is exactly ZK_BACK3's split (`CONFIG_HASH`, `lockDigest`, `return_root`,
 `lock_ref_root` are `keccak256(abi.encode(...))`; `nullifier`/accumulator are
@@ -209,19 +210,42 @@ nullifier = H("unicity-bridge-return-nullifier:v1", configHash, burnTransitionId
 
 ## 6. Replay accumulator (nullifier SMT)
 
-The accumulator is the radix sparse Merkle tree of yellowpaper Appendix RSMT,
-i.e. the same family as the SDK's `InclusionCertificate` SMT, used in
-**non-sum** mode (presence set, not the RSMST sum tree).
+The replay accumulator is a presence set implemented as a full binary sparse
+Merkle tree. The root is at depth 0 and every occupied leaf is at depth 256.
 
-| Parameter | Value |
-|---|---|
-| Tree | radix sparse Merkle tree, 256-bit key space, LSB-first (matches `state-transition-sdk-rust::radix`) |
-| Key | `nullifier` (`bytes32`) |
-| Leaf value | fixed presence constant `0x01` |
-| Hash | SHA-256, domain prefixes `0x00` (leaf) / `0x01` (node) — the plain inclusion-tree prefixes, **not** the RSMST `0x10`/`0x11` |
-| Empty root `A∅` | empty-tree root (all-zero hash) — must equal the vault's `EMPTY_TREE_ROOT` constant |
-| Operations | `VerifyNonMember(A,η,w)`, `Insert(A,η,w)→A'` |
-| **Batch order** | witness `w_k` is valid against the root **after** inserts `0..k-1`, not against `A_old` (ZK_BACK3 §6, §7.4) |
+The key `k` is the 32-byte `nullifier` from §5. `H` in that derivation hashes a
+deterministic CBOR array containing a domain text string and two byte strings
+of 32 bytes each. The tree uses the resulting digest bytes directly. At depth
+`d`, read bit `(k[d / 8] >> (d % 8)) & 1`, with zero-based byte indices and integer
+division. Visit bytes in their stored order, least-significant bit first within
+each byte. Bit 0 selects the left child and bit 1 selects the right child.
+
+For tree hashes, `||` concatenates raw bytes and `u8(d)` is one unsigned depth
+byte. Each child hash is 32 bytes.
+
+```text
+leaf(k)              = SHA256(0x00 || k || 0x01)
+node(d, left, right) = SHA256(0x01 || u8(d) || left || right)   for d = 0..255
+E[256]               = 32 zero bytes
+E[d]                 = node(d, E[d+1], E[d+1])                 for d = 255..0
+```
+
+The final byte `0x01` in the leaf preimage is the presence value. In a populated
+tree, every empty subtree at depth `d` contributes `E[d]`. The accumulator root
+is the hash at depth 0, including every level along a key's path. An accumulator
+with no keys uses the all-zero `bytes32` sentinel (`EMPTY_TREE_ROOT` in the vault)
+as its root, independently of the computed default `E[0]`.
+
+A non-membership witness has an empty terminal and a contiguous list of sibling
+hashes from its parent to depth 0, deepest first. For a terminal at depth `t`,
+the verifier starts with `E[t]` and folds the siblings in the listed order,
+using the key bit at each depth to place the sibling on the opposite side. The
+empty accumulator uses an empty step list and verifies against the zero root.
+Insertion replaces the empty terminal with the
+subtree rooted there that contains only the new key and folds the same siblings
+to obtain the new root. For the first key the singleton path starts at depth 0.
+Witness `w_k` is checked against the intermediate root after insertions
+`0..k-1` in the batch (ZK_BACK3 §6, §7.4).
 
 - **Vault** stores only `A` (`bytes32 spentRoot`), initialized to `A∅`; never
   recomputes the tree.
@@ -229,9 +253,9 @@ i.e. the same family as the SDK's `InclusionCertificate` SMT, used in
 - **Accumulator builder** (off-chain) rebuilds the tree from the public
   `Released`/`BatchFulfilled` event stream and produces order-coupled witnesses.
 
-> **SDK gap:** the Rust SDK's radix SMT today exposes inclusion proofs; it needs a
-> **non-membership** witness + `Insert` returning the new root (see
-> `03-prover-service.md`). The on-chain side is unaffected (root is opaque).
+The [prover accumulator](../prover/crates/sdk-ext/src/accumulator.rs) implements
+this tree. The [vector generator](vectors/gen/src/accumulator.rs) implements the
+same byte rules independently.
 
 ---
 
@@ -337,7 +361,7 @@ deterministic and committed.
 | Vector group | Reference generator | Rationale |
 |---|---|---|
 | `config`, `lock`, `reason`, `nullifier`, `public` | **Rust** (`protocol/vectors/gen`) | the circuit is the strictest consumer; generate where the relation lives |
-| `accumulator` | **Rust** (SMT builder) | same SMT code the circuit links |
+| `accumulator` | **Rust** (`protocol/vectors/gen`) | independent implementation of the circuit's tree rules |
 | `token` (end-to-end burned blobs) | **TS/Rust mint+burn flow** | reuses live mint/burn; both SDKs already share fixtures |
 
 ### Who consumes what

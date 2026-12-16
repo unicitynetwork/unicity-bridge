@@ -503,6 +503,13 @@ Output:
 
 ### 7.4 Replay accumulator layer
 
+The replay accumulator stores the public nullifiers from §2.2 as keys in a
+full depth-256 binary sparse Merkle presence tree. Paths read each byte's bits
+least-significant first. The vault starts with a zero `spentRoot`. For a
+populated tree the prover derives the root at depth 0 using the raw SHA-256 leaf
+and node preimages and the depth-specific empty-subtree hashes defined in the
+[interop specification](../../protocol/interop.md#6-replay-accumulator-nullifier-smt).
+
 Inputs:
 
 - `spent_root_old`
@@ -908,7 +915,8 @@ Normative before implementation:
 - `lockDigest` domain and full preimage.
 - `burnTransitionId` derivation from SDK fields.
 - `nullifier` domain and full preimage.
-- accumulator type, depth, empty root, leaf format, and hash.
+- accumulator type, depth, empty root, leaf format, and hash as defined in the
+  [interop specification](../../protocol/interop.md#6-replay-accumulator-nullifier-smt).
 - fixed-width ABI encoding for `PublicValues`, `ReturnLeaf`, and
   `SourceLockRef`.
 - sorted-unique rule for lock refs.

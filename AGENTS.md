@@ -38,9 +38,14 @@ The bridge moves a real external asset in two directions:
 
 The hard rule is byte identity across stacks. The contracts, TypeScript packages,
 and prover must produce and consume the same encodings and hashes. A `configHash`
-the circuit commits must equal the vault's `configHash`; a `nullifier` emitted by
-the circuit must equal the accumulator leaf; a `BridgeBackReason` CBOR-encoded by
-the wallet must decode field-for-field in the circuit.
+the circuit commits must equal the vault's `configHash`. A `nullifier` emitted by
+the circuit is the 32-byte key of the replay accumulator. A `BridgeBackReason`
+CBOR-encoded by the wallet must decode field-for-field in the circuit.
+
+The replay accumulator is a full depth-256 binary sparse Merkle tree. Key bits
+are read least-significant first within each byte. The prover and vector
+generator must agree on the empty-subtree hashes, leaf and node preimages, and
+root in the [interop specification](protocol/interop.md#6-replay-accumulator-nullifier-smt).
 
 `protocol/interop.md` is the normative contract. `protocol/vectors/` is the
 machine-checkable form of that contract. Any derivation change bumps

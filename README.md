@@ -23,6 +23,11 @@ The compatibility boundary is `protocol/interop.md` plus
 `protocol/vectors/`. Contracts, TypeScript, and prover code must reproduce those
 vectors exactly.
 
+Return replay protection uses a full depth-256 binary sparse Merkle tree keyed
+by the public burn nullifier. The prover reads key bits least-significant first
+within each byte. The vault stores the root. The hashing and witness rules are
+defined in the [replay accumulator spec](protocol/interop.md#6-replay-accumulator-nullifier-smt).
+
 Front-end is provided by specific branches of
 - [github.com/unicity-sphere/sphere](https://github.com/unicity-sphere/sphere/tree/feat/unicity-bridge)
 - [github.com/unicity-sphere/sphere-sdk](https://github.com/unicity-sphere/sphere-sdk/tree/feat/unicity-bridge)

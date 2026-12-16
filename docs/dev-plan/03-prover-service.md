@@ -28,8 +28,7 @@ guest (SP1 / RISC0)" (its README). It already provides, in the verification core
   (`src/payment/`, `src/rsmst/`).
 - `BurnPredicate` (`0x02`) with a reason payload (`src/predicate/builtin.rs`).
 - The radix SMT + inclusion certificate (`src/api/inclusion_certificate.rs`,
-  `src/radix.rs`) — the basis for both anchored inclusion and the nullifier
-  accumulator.
+  `src/radix.rs`) for anchored inclusion proofs.
 
 So the circuit is mostly *composition* of existing verified code, plus three new
 capabilities the SDK lacks today.
@@ -64,7 +63,11 @@ path against the shared `h*`.
   anchored walk, not an implicit assumption.
 
 ### E2 — Nullifier accumulator with non-membership (`00` §6)
-The SDK's SMT exposes inclusion; add the presence-set operations:
+
+The original plan proposed extending the SDK's SMT. The implemented
+replay accumulator lives in the bridge prover and uses the full depth-256
+tree in the [interop specification](../../protocol/interop.md#6-replay-accumulator-nullifier-smt).
+
 - `non_membership_witness(tree, key) -> w`, `verify_non_member(root, key, w) -> bool`,
   `insert(root, key, w) -> root'` (presence value `0x01`, prefixes `0x00/0x01`,
   SHA-256).
