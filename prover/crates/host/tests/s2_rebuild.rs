@@ -218,3 +218,11 @@ fn reconstructs_many_singleton_batches_from_a_shuffled_snapshot() {
     assert_eq!(acc.spent_count, 15_000);
     assert_eq!(acc.spent_root, expected);
 }
+
+#[test]
+fn replay_refuses_a_repeated_release_across_distinct_transitions() {
+    let mut batches = settled_log(&[vec![key(1)], vec![key(2)]]);
+    batches[1].nullifiers = vec![key(1)];
+    let err = rebuild(&batches).unwrap_err();
+    assert!(err.to_string().contains("is spent twice"), "{err}");
+}

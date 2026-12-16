@@ -298,6 +298,24 @@ describe("relayer-eth against the vault", () => {
     await expect(settledLog(vault, 11, 3)).to.be.rejectedWith("before the vault deployment block");
   });
 
+  it("refuses an extra release row and releases without a batch header", async () => {
+    const { recipient, vault } = await deployBridge(false);
+    await settle(relayer(vault), await craftBundle(vault, recipient, await lockOnce(vault, "count"), "count"));
+    const observed = (mode) => ({
+      runner: vault.runner,
+      filters: { BatchFulfilled: () => "batch", Released: () => "release" },
+      queryFilter: async (name, from, to) => {
+        const filter = name === "batch" ? vault.filters.BatchFulfilled() : vault.filters.Released();
+        const logs = await vault.queryFilter(filter, from, to);
+        if (mode === "orphan" && name === "batch") return [];
+        if (mode === "duplicate" && name === "release") return [logs[0], logs[0]];
+        return logs;
+      },
+    });
+    await expect(settledLog(observed("duplicate"), 0)).to.be.rejectedWith("expected 1 Released, found 2");
+    await expect(settledLog(observed("orphan"), 0)).to.be.rejectedWith("orphan Released");
+  });
+
   // Stands in for the vault, failing the first `failures` calls of each read settledLog makes.
   function flaky(vault, failures, code = "TIMEOUT") {
     const calls = { head: 0, logs: 0, root: 0, config: 0, key: 0 };

@@ -70,37 +70,57 @@ function normalizeEvent(raw) {
 /// `{ batches: [{ nullifiers, spent_root_old, spent_root_new, txid? }] }`. `txid` is the
 /// transaction that emitted the batch, when the events name it; a Released claimed from
 /// another transaction means the log is out of order or incomplete.
-function groupBatches(events) {
+function groupBatches(events, { strict = false } = {}) {
   const sorted = [...events].sort(
     (a, b) => a.blockNumber - b.blockNumber || a.eventIndex - b.eventIndex
   );
   const batches = [];
-  for (let i = 0; i < sorted.length; i++) {
-    const e = sorted[i];
-    if (e.kind !== "BatchFulfilled") continue;
-    const nullifiers = [];
-    for (let j = i + 1; j < sorted.length && nullifiers.length < e.batchSize; j++) {
-      if (sorted[j].kind === "BatchFulfilled") break; // next batch began; log truncated
-      if (sorted[j].kind !== "Released") continue;
-      if (e.txId && sorted[j].txId && sorted[j].txId !== e.txId) {
-        throw new Error(
-          `batch at block ${e.blockNumber}: Released ${sorted[j].nullifier} is from transaction ${sorted[j].txId}, not the batch's ${e.txId}`
-        );
-      }
-      nullifiers.push(sorted[j].nullifier);
-    }
-    if (nullifiers.length !== e.batchSize) {
+  let header;
+  let nullifiers = [];
+  const finish = () => {
+    if (!header) return;
+    if (nullifiers.length !== header.batchSize) {
       throw new Error(
-        `batch at block ${e.blockNumber}: expected ${e.batchSize} Released, found ${nullifiers.length}`
+        `batch at block ${header.blockNumber}: expected ${header.batchSize} Released, found ${nullifiers.length}`
       );
     }
     batches.push({
       nullifiers,
-      spent_root_old: e.spentRootOld,
-      spent_root_new: e.spentRootNew,
-      ...(e.txId ? { txid: e.txId } : {}),
+      spent_root_old: header.spentRootOld,
+      spent_root_new: header.spentRootNew,
+      ...(header.txId ? { txid: header.txId } : {}),
     });
+  };
+  for (const event of sorted) {
+    if (event.kind === "BatchFulfilled") {
+      finish();
+      if (strict && (!event.txId || !Number.isSafeInteger(event.batchSize) || event.batchSize <= 0)) {
+        throw new Error(`invalid BatchFulfilled header at block ${event.blockNumber}`);
+      }
+      header = event;
+      nullifiers = [];
+      continue;
+    }
+    if (event.kind !== "Released") continue;
+    if (!header) {
+      if (strict) throw new Error(`orphan Released at block ${event.blockNumber}`);
+      continue;
+    }
+    if (!strict && nullifiers.length === header.batchSize) continue;
+    if ((strict && (!event.txId || event.blockNumber !== header.blockNumber)) ||
+        (header.txId && event.txId && event.txId !== header.txId)) {
+      throw new Error(
+        `batch at block ${header.blockNumber}: Released ${event.nullifier} is from transaction ${event.txId}, not the batch's ${header.txId}`
+      );
+    }
+    nullifiers.push(event.nullifier);
+    if (strict && nullifiers.length > header.batchSize) {
+      throw new Error(
+        `batch at block ${header.blockNumber}: expected ${header.batchSize} Released, found ${nullifiers.length}`
+      );
+    }
   }
+  finish();
   return { batches };
 }
 
