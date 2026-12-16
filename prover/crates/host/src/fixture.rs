@@ -4,9 +4,7 @@ use bridge_return_core::{
     ReturnLeaf, SourceLockRef,
 };
 use bridge_return_guest::{wire, BridgeBurnWitness, BurnVerification, GuestInput, RelationWitness};
-use bridge_return_sdk_ext::accumulator::{
-    ordered_insert_witnesses, NonMembershipTerminal, NonMembershipWitness, NullifierTree,
-};
+use bridge_return_sdk_ext::rsmt::NullifierTree;
 use bridge_return_sdk_ext::bridge::{
     bridge_lock_obligation, decode_bridged_payment_data, encode_bridged_payment_data,
     BridgeConfig as SdkBridgeConfig, TRON_USDT_LOCK_JUSTIFICATION_TAG,
@@ -43,14 +41,12 @@ use unicity_token::transaction::{
 pub struct B1Fixture {
     pub input: GuestInput,
     pub anchor_certificate: UnicityCertificate,
-    pub accumulator_witnesses: Vec<NonMembershipWitness>,
-}
+    }
 
 pub struct SplitFixture {
     pub input: GuestInput,
     pub anchor_certificate: UnicityCertificate,
-    pub accumulator_witnesses: Vec<NonMembershipWitness>,
-}
+    }
 
 pub fn build_b1_direct_bridge_fixture() -> B1Fixture {
     let config = core_config();
@@ -115,8 +111,8 @@ pub fn build_b1_direct_bridge_fixture() -> B1Fixture {
         deadline: reason.deadline,
     };
     let tree = NullifierTree::new();
-    let (accumulator_witnesses, spent_root_new) =
-        ordered_insert_witnesses(&tree, &[leaf.nullifier]).unwrap();
+    let (accumulator_proof, spent_root_new) =
+        prove_batch(&tree, &[leaf.nullifier]).unwrap();
     let obligation = bridge_lock_obligation(
         token.genesis(),
         TRON_USDT_LOCK_JUSTIFICATION_TAG,
@@ -147,7 +143,7 @@ pub fn build_b1_direct_bridge_fixture() -> B1Fixture {
         return_leaves: leaves,
         sorted_lock_refs: lock_refs,
         witness: RelationWitness {
-            accumulator_witnesses: accumulator_witnesses.clone(),
+            accumulator_proof,
             bridge_burns: vec![BridgeBurnWitness {
                 token,
                 trust_base,
@@ -160,7 +156,6 @@ pub fn build_b1_direct_bridge_fixture() -> B1Fixture {
     B1Fixture {
         input,
         anchor_certificate: anchor,
-        accumulator_witnesses,
     }
 }
 
@@ -253,12 +248,12 @@ pub fn build_settlement_fixture_continued(
     // Accumulator continuity: insert prior batches' nullifiers first (spent_root_old
     // = the tree after them = the vault's current spentRoot), then this burn's
     // nullifier with a witness against that root.
-    let tree = NullifierTree::new();
-    let (_, spent_root_old) = ordered_insert_witnesses(&tree, prior_nullifiers).unwrap();
-    let mut all = prior_nullifiers.to_vec();
-    all.push(leaf.nullifier);
-    let (mut all_witnesses, spent_root_new) = ordered_insert_witnesses(&tree, &all).unwrap();
-    let accumulator_witnesses = vec![all_witnesses.pop().unwrap()];
+    let mut tree = NullifierTree::new();
+    for &prior in prior_nullifiers {
+        tree.insert(prior).unwrap();
+    }
+    let spent_root_old = tree.root();
+    let (accumulator_proof, spent_root_new) = prove_batch(&tree, &[leaf.nullifier]).unwrap();
     let obligation = bridge_lock_obligation(
         token.genesis(),
         TRON_USDT_LOCK_JUSTIFICATION_TAG,
@@ -289,7 +284,7 @@ pub fn build_settlement_fixture_continued(
         return_leaves: leaves,
         sorted_lock_refs: lock_refs,
         witness: RelationWitness {
-            accumulator_witnesses: accumulator_witnesses.clone(),
+            accumulator_proof,
             bridge_burns: vec![BridgeBurnWitness {
                 token,
                 trust_base,
@@ -302,7 +297,6 @@ pub fn build_settlement_fixture_continued(
     B1Fixture {
         input,
         anchor_certificate: anchor,
-        accumulator_witnesses,
     }
 }
 
@@ -311,7 +305,6 @@ pub fn b1_fixture_json(fixture: &B1Fixture) -> serde_json::Value {
         "B=1 direct bridge-lock token burned to BridgeBackReason; full guest relation execute vector",
         &fixture.input,
         &fixture.anchor_certificate,
-        &fixture.accumulator_witnesses,
     )
 }
 
@@ -444,8 +437,8 @@ pub fn build_b2_direct_bridge_fixture() -> GuestInput {
 
     let leaves = vec![leaf0, leaf1];
     let tree = NullifierTree::new();
-    let (accumulator_witnesses, spent_root_new) =
-        ordered_insert_witnesses(&tree, &[leaves[0].nullifier, leaves[1].nullifier]).unwrap();
+    let (accumulator_proof, spent_root_new) =
+        prove_batch(&tree, &[leaves[0].nullifier, leaves[1].nullifier]).unwrap();
     let lock_refs = vec![ref0, ref1]; // sorted by nonce (7, 9)
 
     let cfg_hash = config_hash(&config);
@@ -467,7 +460,7 @@ pub fn build_b2_direct_bridge_fixture() -> GuestInput {
         return_leaves: leaves,
         sorted_lock_refs: lock_refs,
         witness: RelationWitness {
-            accumulator_witnesses,
+            accumulator_proof,
             bridge_burns: vec![
                 BridgeBurnWitness {
                     token: token0,
@@ -533,7 +526,7 @@ pub fn benchmark_burns(batch_size: u32) -> GuestInput {
         return_leaves: leaves,
         sorted_lock_refs: lock_refs,
         witness: RelationWitness {
-            accumulator_witnesses: Vec::new(),
+            accumulator_proof: Vec::new(),
             bridge_burns: burns,
         },
     }
@@ -622,8 +615,8 @@ pub fn build_b2_shared_anchor_fixture() -> GuestInput {
 
     let leaves = vec![leaf0, leaf1];
     let tree = NullifierTree::new();
-    let (accumulator_witnesses, spent_root_new) =
-        ordered_insert_witnesses(&tree, &[leaves[0].nullifier, leaves[1].nullifier]).unwrap();
+    let (accumulator_proof, spent_root_new) =
+        prove_batch(&tree, &[leaves[0].nullifier, leaves[1].nullifier]).unwrap();
     let lock_refs = vec![ref0, ref1]; // sorted by nonce (7, 9)
 
     let cfg_hash = config_hash(&config);
@@ -645,7 +638,7 @@ pub fn build_b2_shared_anchor_fixture() -> GuestInput {
         return_leaves: leaves,
         sorted_lock_refs: lock_refs,
         witness: RelationWitness {
-            accumulator_witnesses,
+            accumulator_proof,
             // Both burns reference the *same* anchor UC*.
             bridge_burns: vec![
                 BridgeBurnWitness {
@@ -741,8 +734,8 @@ pub fn build_settlement_fixture_b2(
 
     let leaves = vec![leaf0, leaf1];
     let tree = NullifierTree::new();
-    let (accumulator_witnesses, spent_root_new) =
-        ordered_insert_witnesses(&tree, &[leaves[0].nullifier, leaves[1].nullifier]).unwrap();
+    let (accumulator_proof, spent_root_new) =
+        prove_batch(&tree, &[leaves[0].nullifier, leaves[1].nullifier]).unwrap();
     let lock_refs = vec![ref0, ref1]; // nonces[0] < nonces[1]
 
     let public_values = PublicValues {
@@ -763,7 +756,7 @@ pub fn build_settlement_fixture_b2(
         return_leaves: leaves,
         sorted_lock_refs: lock_refs,
         witness: RelationWitness {
-            accumulator_witnesses,
+            accumulator_proof,
             bridge_burns: vec![
                 BridgeBurnWitness {
                     token: token0,
@@ -1056,8 +1049,8 @@ fn split_fixture_for_output(index: usize, nonce: [u8; 32]) -> SplitFixture {
         deadline: reason.deadline,
     };
     let tree = NullifierTree::new();
-    let (accumulator_witnesses, spent_root_new) =
-        ordered_insert_witnesses(&tree, &[leaf.nullifier]).unwrap();
+    let (accumulator_proof, spent_root_new) =
+        prove_batch(&tree, &[leaf.nullifier]).unwrap();
     let obligation = bridge_lock_obligation(
         token
             .genesis()
@@ -1098,7 +1091,7 @@ fn split_fixture_for_output(index: usize, nonce: [u8; 32]) -> SplitFixture {
         return_leaves: leaves,
         sorted_lock_refs: lock_refs,
         witness: RelationWitness {
-            accumulator_witnesses: accumulator_witnesses.clone(),
+            accumulator_proof,
             bridge_burns: vec![BridgeBurnWitness {
                 token,
                 trust_base,
@@ -1111,7 +1104,6 @@ fn split_fixture_for_output(index: usize, nonce: [u8; 32]) -> SplitFixture {
     SplitFixture {
         input,
         anchor_certificate: anchor,
-        accumulator_witnesses,
     }
 }
 
@@ -1129,8 +1121,8 @@ pub fn split_siblings_batch() -> GuestInput {
     left.sorted_lock_refs.extend(right.sorted_lock_refs);
     left.sorted_lock_refs = bridge_return_core::group_lock_refs(left.sorted_lock_refs).unwrap();
     let nullifiers = left.return_leaves.iter().map(|leaf| leaf.nullifier).collect::<Vec<_>>();
-    let (witnesses, root) = ordered_insert_witnesses(&NullifierTree::new(), &nullifiers).unwrap();
-    left.witness.accumulator_witnesses = witnesses;
+    let (proof, root) = prove_batch(&NullifierTree::new(), &nullifiers).unwrap();
+    left.witness.accumulator_proof = proof;
     left.public_values.spent_root_new = root;
     left.public_values.batch_size = 2;
     left.public_values.total_amount = sum_amounts(&left.return_leaves);
@@ -1146,7 +1138,7 @@ pub fn split_siblings_fixture_json(input: &GuestInput) -> serde_json::Value {
 /// Emit the B=2 batch as a multi-burn token vector. Unlike the single-burn
 /// schema (`token_cbor`/`trust_base`/… at the top of `in`), this nests one entry
 /// per burn under `in.burns`, keeping `leaves`, `lock_refs`,
-/// `accumulator_witnesses`, and `guest_wire_input` shared at the batch level.
+/// `accumulator_proof`, and `guest_wire_input` shared at the batch level.
 pub fn b2_fixture_json(input: &GuestInput) -> serde_json::Value {
     multi_burn_fixture_json(
         "B=2 batch: two direct bridge-lock tokens burned to distinct BridgeBackReasons under one shared trust base; one ordered accumulator transition over both nullifiers",
@@ -1162,7 +1154,7 @@ fn multi_burn_fixture_json(description: &str, input: &GuestInput) -> serde_json:
             "burns": input.witness.bridge_burns.iter().map(burn_json).collect::<Vec<_>>(),
             "leaves": input.return_leaves.iter().map(return_leaf_json).collect::<Vec<_>>(),
             "lock_refs": input.sorted_lock_refs.iter().map(lock_ref_json).collect::<Vec<_>>(),
-            "accumulator_witnesses": input.witness.accumulator_witnesses.iter().map(witness_json).collect::<Vec<_>>(),
+            "accumulator_proof": hex0(&input.witness.accumulator_proof),
         },
         "out": public_values_json(&input.public_values),
     })
@@ -1186,7 +1178,6 @@ pub fn split_fixture_json(fixture: &SplitFixture) -> serde_json::Value {
         "B=1 split bridge token burned to BridgeBackReason; exercises recursive source-lock extraction",
         &fixture.input,
         &fixture.anchor_certificate,
-        &fixture.accumulator_witnesses,
     )
 }
 
@@ -1194,7 +1185,6 @@ fn fixture_json(
     description: &str,
     input: &GuestInput,
     anchor_certificate: &UnicityCertificate,
-    accumulator_witnesses: &[NonMembershipWitness],
 ) -> serde_json::Value {
     let burn = &input.witness.bridge_burns[0];
     json!({
@@ -1207,10 +1197,14 @@ fn fixture_json(
             "lock_justification_tag": burn.lock_justification_tag,
             "leaves": input.return_leaves.iter().map(return_leaf_json).collect::<Vec<_>>(),
             "lock_refs": input.sorted_lock_refs.iter().map(lock_ref_json).collect::<Vec<_>>(),
-            "accumulator_witnesses": accumulator_witnesses.iter().map(witness_json).collect::<Vec<_>>(),
+            "accumulator_proof": hex0(&input.witness.accumulator_proof),
         },
         "out": public_values_json(&input.public_values),
     })
+}
+
+fn prove_batch(tree: &NullifierTree, keys: &[[u8; 32]]) -> Result<(Vec<u8>, [u8; 32]), unicity_token::Error> {
+    tree.prove_batch(keys).map(|(proof, next)| (proof, next.root()))
 }
 
 fn core_config() -> BridgeConfig {
@@ -1618,23 +1612,6 @@ fn lock_ref_json(lock_ref: &SourceLockRef) -> serde_json::Value {
         "nonce": hex0(&lock_ref.nonce),
         "digest": hex0(&lock_ref.digest),
         "gross_amount": hex0(&lock_ref.gross_amount),
-    })
-}
-
-fn witness_json(witness: &NonMembershipWitness) -> serde_json::Value {
-    let terminal = match witness.terminal() {
-        NonMembershipTerminal::Empty => json!({ "kind": "empty" }),
-        NonMembershipTerminal::Occupied { key } => json!({
-            "kind": "occupied",
-            "key": hex0(key),
-        }),
-    };
-    json!({
-        "terminal": terminal,
-        "steps": witness.steps().iter().map(|step| json!({
-            "depth": step.depth(),
-            "sibling_hash": hex0(step.sibling_hash()),
-        })).collect::<Vec<_>>(),
     })
 }
 

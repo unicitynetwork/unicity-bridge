@@ -14,15 +14,16 @@ pub mod wire;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use bridge_return_core::{
-    burn_transition_id, config_hash, group_lock_refs, nullifier, public_values_abi, public_values_digest, sha256, u256_from_u64,
-    validate_public_values, BridgeConfig as CoreBridgeConfig, BridgeCoreError, PublicValues,
-    Result, ReturnLeaf, SourceLockRef, U256,
+    burn_transition_id, config_hash, group_lock_refs, nullifier, public_values_abi,
+    public_values_digest, sha256, u256_from_u64, validate_public_values,
+    BridgeConfig as CoreBridgeConfig, BridgeCoreError, PublicValues, Result, ReturnLeaf,
+    SourceLockRef, U256,
 };
-use bridge_return_sdk_ext::accumulator::{insert as accumulator_insert, NonMembershipWitness};
 use bridge_return_sdk_ext::bridge::{
     bridge_lock_obligations_for_token_against_root, bridge_lock_obligations_for_token_certified,
     decode_bridged_payment_data, BridgeConfig as SdkBridgeConfig,
 };
+use bridge_return_sdk_ext::rsmt::batch_roots;
 use bridge_return_sdk_ext::trust::canonical_hash;
 use bridge_return_sdk_ext::verify::verify_anchor_certificate;
 use unicity_token::api::bft::{RootTrustBase, UnicityCertificate};
@@ -44,7 +45,7 @@ pub struct GuestInput {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RelationWitness {
-    pub accumulator_witnesses: Vec<NonMembershipWitness>,
+    pub accumulator_proof: Vec<u8>,
     pub bridge_burns: Vec<BridgeBurnWitness>,
 }
 
@@ -77,17 +78,15 @@ pub struct GuestOutput {
 }
 
 pub fn execute(input: &GuestInput) -> Result<PublicValues> {
+    execute_with_proof(input, &input.witness.accumulator_proof)
+}
+
+fn execute_with_proof(input: &GuestInput, proof: &[u8]) -> Result<PublicValues> {
     validate_public_values(
         &input.config,
         &input.public_values,
         &input.return_leaves,
         &input.sorted_lock_refs,
-    )?;
-    validate_accumulator_transition(
-        input.public_values.spent_root_old,
-        input.public_values.spent_root_new,
-        &input.return_leaves,
-        &input.witness.accumulator_witnesses,
     )?;
     validate_bridge_burns(
         &input.config,
@@ -95,6 +94,12 @@ pub fn execute(input: &GuestInput) -> Result<PublicValues> {
         &input.return_leaves,
         &input.sorted_lock_refs,
         &input.witness.bridge_burns,
+    )?;
+    validate_accumulator_transition(
+        input.public_values.spent_root_old,
+        input.public_values.spent_root_new,
+        &input.return_leaves,
+        proof,
     )?;
     Ok(input.public_values)
 }
@@ -113,8 +118,8 @@ pub fn public_output(public_values: PublicValues) -> GuestOutput {
 }
 
 pub fn execute_wire(input: &[u8]) -> Result<GuestOutput> {
-    let input = wire::decode_guest_input(input)?;
-    execute_public_output(&input)
+    let (input, proof) = wire::decode_borrowed(input)?;
+    Ok(public_output(execute_with_proof(&input, proof)?))
 }
 
 fn validate_bridge_burns(
@@ -177,7 +182,11 @@ fn validate_bridge_burns(
             return Err(BridgeCoreError::WrongLockObligation);
         };
         let locked = u256_from_u64(obligation.locked_amount);
-        if leaf.amount == [0; 32] || lock_amounts.insert(obligation.nonce, locked).is_some_and(|prior| prior != locked) {
+        if leaf.amount == [0; 32]
+            || lock_amounts
+                .insert(obligation.nonce, locked)
+                .is_some_and(|prior| prior != locked)
+        {
             return Err(BridgeCoreError::WrongLockObligation);
         }
         obligations.push(SourceLockRef {
@@ -296,7 +305,10 @@ pub struct DecodedBridgeBackReason {
 /// Decode canonical `reasonBytes` (tag `expected_tag`, 11-field array) — the
 /// inverse of [`bridge_return_core::reason_cbor`]. Strict: rejects a wrong tag,
 /// wrong arity, or trailing bytes.
-pub fn decode_bridge_back_reason(expected_tag: u64, bytes: &[u8]) -> Result<DecodedBridgeBackReason> {
+pub fn decode_bridge_back_reason(
+    expected_tag: u64,
+    bytes: &[u8],
+) -> Result<DecodedBridgeBackReason> {
     let decoder = Decoder::new(bytes);
     decoder
         .finish()
@@ -376,17 +388,16 @@ fn validate_accumulator_transition(
     spent_root_old: [u8; 32],
     spent_root_new: [u8; 32],
     leaves: &[ReturnLeaf],
-    witnesses: &[NonMembershipWitness],
+    proof: &[u8],
 ) -> Result<()> {
-    if leaves.len() != witnesses.len() {
-        return Err(BridgeCoreError::WrongBatchSize);
+    // Burn verification binds these submission-order leaves to the certified burns.
+    let mut keys: Vec<_> = leaves.iter().map(|leaf| leaf.nullifier).collect();
+    keys.sort_unstable();
+    let (old, new) = batch_roots(proof, &keys).ok_or(BridgeCoreError::WrongAccumulatorWitness)?;
+    if old != spent_root_old {
+        return Err(BridgeCoreError::WrongAccumulatorWitness);
     }
-    let mut running = spent_root_old;
-    for (leaf, witness) in leaves.iter().zip(witnesses) {
-        running = accumulator_insert(&running, &leaf.nullifier, witness)
-            .ok_or(BridgeCoreError::WrongAccumulatorWitness)?;
-    }
-    if running != spent_root_new {
+    if new != spent_root_new {
         return Err(BridgeCoreError::WrongSpentRootNew);
     }
     Ok(())
@@ -399,7 +410,7 @@ mod tests {
         config_hash, domain_tag, lock_ref_root, reason_cbor, return_root, sum_amounts,
         BridgeBackReason, BridgeConfig, PublicValues, ReturnLeaf,
     };
-    use bridge_return_sdk_ext::accumulator::{ordered_insert_witnesses, NullifierTree};
+    use bridge_return_sdk_ext::rsmt::NullifierTree;
 
     fn cfg() -> BridgeConfig {
         BridgeConfig {
@@ -431,7 +442,8 @@ mod tests {
         let cfg = cfg();
         let nullifiers = leaves.iter().map(|leaf| leaf.nullifier).collect::<Vec<_>>();
         let tree = NullifierTree::new();
-        let (witnesses, spent_root_new) = ordered_insert_witnesses(&tree, &nullifiers).unwrap();
+        let (proof, next) = tree.prove_batch(&nullifiers).unwrap();
+        let spent_root_new = next.root();
         let lock_refs = Vec::new();
         let public_values = PublicValues {
             domain_tag: domain_tag(),
@@ -450,7 +462,7 @@ mod tests {
             return_leaves: leaves,
             sorted_lock_refs: lock_refs,
             witness: RelationWitness {
-                accumulator_witnesses: witnesses,
+                accumulator_proof: proof,
                 bridge_burns: Vec::new(),
             },
         }
@@ -465,13 +477,13 @@ mod tests {
     }
 
     #[test]
-    fn accumulator_transition_threads_witnesses() {
-        let input = input(alloc::vec![leaf([0x01; 32], 3), leaf([0x02; 32], 4)]);
+    fn accumulator_transition_accepts_shuffled_leaves() {
+        let input = input(alloc::vec![leaf([0x02; 32], 4), leaf([0x01; 32], 3)]);
         assert!(validate_accumulator_transition(
             input.public_values.spent_root_old,
             input.public_values.spent_root_new,
             &input.return_leaves,
-            &input.witness.accumulator_witnesses,
+            &input.witness.accumulator_proof,
         )
         .is_ok());
     }
@@ -479,12 +491,12 @@ mod tests {
     #[test]
     fn accumulator_transition_rejects_stale_witness() {
         let mut input = input(alloc::vec![leaf([0x01; 32], 3), leaf([0x02; 32], 4)]);
-        input.witness.accumulator_witnesses.swap(0, 1);
+        input.public_values.spent_root_old[0] ^= 1;
         assert!(validate_accumulator_transition(
             input.public_values.spent_root_old,
             input.public_values.spent_root_new,
             &input.return_leaves,
-            &input.witness.accumulator_witnesses,
+            &input.witness.accumulator_proof,
         )
         .is_err());
     }

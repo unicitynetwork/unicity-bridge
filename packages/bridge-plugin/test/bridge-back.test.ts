@@ -50,7 +50,7 @@ function configFromVector(): BridgeConfig {
 
 test('VERSION matches the pinned vectors', () => {
   const v = readFileSync(new URL('../../../protocol/vectors/VERSION', import.meta.url), 'utf8').trim();
-  assert.equal(v, '4');
+  assert.equal(v, '5');
 });
 
 test('config -> configHash (00 §2)', () => {

@@ -102,3 +102,6 @@ fn verify_path(root: &Hash, key: &Hash, terminal: &Hash, path: &[u8]) -> bool {
 mod tree;
 #[cfg(not(target_os = "zkvm"))]
 pub use tree::NullifierTree;
+
+mod batch;
+pub use batch::{batch_roots, max_batch_proof_bytes};

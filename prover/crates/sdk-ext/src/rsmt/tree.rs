@@ -113,3 +113,87 @@ impl NullifierTree {
         Some((proof, node.region.prefix))
     }
 }
+
+use super::batch::{JUNCTION, NEW_LEAF, OPAQUE, OPEN_JUNCTION, OPEN_LEAF};
+
+impl NullifierTree {
+    /// Stage a batch and produce its canonical postorder consistency proof.
+    pub fn prove_batch(&self, keys: &[Hash]) -> Result<(Vec<u8>, Self), Error> {
+        let mut keys = keys.to_vec();
+        keys.sort_unstable();
+        if keys.is_empty() || keys.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(Error::UnexpectedValue(
+                "empty or duplicate accumulator batch",
+            ));
+        }
+        let mut proof = Vec::new();
+        let node = prove_subtree(self.0.as_ref(), &keys, false, &mut proof)?;
+        Ok((proof, Self(Some(node))))
+    }
+
+    #[cfg(feature = "rsmt-bench")]
+    pub fn from_benchmark_history(keys: Vec<Hash>) -> Result<Self, Error> {
+        let mut tree = Self::new();
+        for key in keys {
+            tree.insert(key)?;
+        }
+        Ok(tree)
+    }
+}
+
+fn prove_subtree(
+    old: Option<&Arc<Node>>,
+    keys: &[Hash],
+    parent_existed: bool,
+    proof: &mut Vec<u8>,
+) -> Result<Arc<Node>, Error> {
+    let Some(first) = keys.first() else {
+        let node = old.ok_or(Error::UnexpectedValue("empty junction child"))?;
+        if parent_existed {
+            proof.push(OPAQUE);
+            proof.extend_from_slice(&node.hash);
+        } else if let Some([left, right]) = &node.children {
+            proof.extend_from_slice(&[OPEN_JUNCTION, node.region.depth as u8]);
+            proof.extend_from_slice(&node.region.prefix);
+            proof.extend_from_slice(&left.hash);
+            proof.extend_from_slice(&right.hash);
+        } else {
+            proof.push(OPEN_LEAF);
+            proof.extend_from_slice(&node.region.prefix);
+        }
+        return Ok(Arc::clone(node));
+    };
+    let last = keys.last().unwrap();
+    let mut depth = common_prefix(first, last);
+    if let Some(node) = old {
+        depth = depth
+            .min(node.region.depth)
+            .min(common_prefix(&node.region.prefix, first))
+            .min(common_prefix(&node.region.prefix, last));
+    }
+    if depth == KEY_BITS {
+        if old.is_some() {
+            return Err(Error::UnexpectedValue("duplicate accumulator key"));
+        }
+        proof.push(NEW_LEAF);
+        return Ok(Node::leaf(*first));
+    }
+    let mut old_children = [None, None];
+    let existed = old.is_some_and(|node| node.region.depth == depth);
+    if let Some(node) = old {
+        if existed {
+            let [left, right] = node.children.as_ref().unwrap();
+            old_children = [Some(left), Some(right)];
+        } else {
+            old_children[bit(&node.region.prefix, depth)] = Some(node);
+        }
+    }
+    let split = keys.partition_point(|key| bit(key, depth) == 0);
+    let left = prove_subtree(old_children[0], &keys[..split], existed, proof)?;
+    let right = prove_subtree(old_children[1], &keys[split..], existed, proof)?;
+    proof.extend_from_slice(&[JUNCTION, depth as u8]);
+    Ok(Node::junction(
+        Region::containing(first, depth),
+        [left, right],
+    ))
+}

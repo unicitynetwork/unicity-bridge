@@ -7,7 +7,7 @@ not fixed here. It refines [`../ZK_BACK3.md`](../ZK_BACK3.md) §2, §5, §14 and
 yellowpaper `appendix-bridging.tex` "Shared Parameters" table into a frozen,
 testable form.
 
-**Version:** `BRIDGE_PROTO_VERSION = 4` — decisions below are fixed; vectors are
+**Version:** `BRIDGE_PROTO_VERSION = 5` — decisions below are fixed; vectors are
 published at M0. Every repo pins this constant; the conformance vectors are tagged
 with it.
 
@@ -22,7 +22,7 @@ life.
 | Function | Used for | Why this is the efficient choice |
 |---|---|---|
 | **keccak256 over `abi.encode`** (`K`) | Everything the **vault recomputes on-chain**: `configHash`, `lockDigest`, `returnRoot`, `lockRefRoot`, `domainTag`, and the `PublicValues` ABI layout. | `KECCAK256` is a native opcode (≈30+6/word gas) — strictly cheaper on-chain than the SHA-256 precompile `0x02` (≈60+12/word), and it is native on TVM too. SP1 has an accelerated keccak syscall, so the in-circuit cost is comparable to SHA-256; the on-chain saving is the deciding factor. |
-| **SHA-256 over deterministic CBOR** (`H`) | Everything that must match the **Unicity SDK / aggregator**: `StateId`, transaction hashes, `trustBaseHash`, the nullifier and its `burnTransitionId`, and the replay accumulator (SMT). | Forced: these already exist as SHA-256/CBOR in the protocol and both SDKs and must match the Service bit-for-bit. The vault never recomputes them — it stores the accumulator *root* opaquely and emits leaves — so they cost nothing on-chain. Reusing the SDK's existing SHA-256 radix SMT for the accumulator also avoids a second tree implementation. |
+| **SHA-256 over deterministic CBOR** (`H`) | Everything that must match the **Unicity SDK / aggregator**: `StateId`, transaction hashes, `trustBaseHash`, the nullifier and its `burnTransitionId`, and the replay accumulator (RSMT). | Forced: these already exist as SHA-256/CBOR in the protocol and both SDKs and must match the Service bit-for-bit. The vault never recomputes them — it stores the accumulator *root* opaquely and emits leaves — so they cost nothing on-chain. The accumulator hashes the raw byte encodings in §6. |
 
 This is exactly ZK_BACK3's split (`CONFIG_HASH`, `lockDigest`, `return_root`,
 `lock_ref_root` are `keccak256(abi.encode(...))`; `nullifier`/accumulator are
@@ -212,31 +212,48 @@ nullifier = H("unicity-bridge-return-nullifier:v1", configHash, burnTransitionId
 
 ---
 
-## 6. Replay accumulator (nullifier SMT)
+## 6. Replay accumulator
 
-The accumulator is the radix sparse Merkle tree of yellowpaper Appendix RSMT,
-i.e. the same family as the SDK's `InclusionCertificate` SMT, used in
-**non-sum** mode (presence set, not the RSMST sum tree).
+Version 5 uses the region-committing radix tree from the yellowpaper. Read the
+32-byte nullifier MSB-first. The empty root is 32 zero bytes. A leaf is
+`SHA256(00 || key[32] || 01)`. A junction is
+`SHA256(01 || depth[u8] || prefix[32] || left[32] || right[32])`. The depth is
+the absolute first bit where keys fork. The prefix contains exactly the bits
+before that depth and zero padding. Children have greater absolute depth and
+are ordered by the branch bit. No unary nodes are encoded.
 
-| Parameter | Value |
-|---|---|
-| Tree | radix sparse Merkle tree, 256-bit key space, LSB-first (matches `state-transition-sdk-rust::radix`) |
-| Key | `nullifier` (`bytes32`) |
-| Leaf value | fixed presence constant `0x01` |
-| Hash | SHA-256, domain prefixes `0x00` (leaf) / `0x01` (node) — the plain inclusion-tree prefixes, **not** the RSMST `0x10`/`0x11` |
-| Empty root `A∅` | empty-tree root (all-zero hash) — must equal the vault's `EMPTY_TREE_ROOT` constant |
-| Operations | `VerifyNonMember(A,η,w)`, `Insert(A,η,w)→A'` |
-| **Batch order** | witness `w_k` is valid against the root **after** inserts `0..k-1`, not against `A_old` (ZK_BACK3 §6, §7.4) |
+A single-key absence certificate is empty for the empty root. Otherwise it is a
+32-byte MSB-first depth bitmap, one sibling hash per set bit in increasing depth
+order, then the 32-byte terminal key. Follow the query bits at the actual
+junctions even when the query diverges inside a compressed edge. Reconstruct
+each junction's prefix from the terminal key and require both keys' branch bits
+to agree at each disclosed depth. Absence also requires different keys.
+Membership uses the queried key as terminal and omits its bytes from the proof.
 
-- **Vault** stores only `A` (`bytes32 spentRoot`), initialized to `A∅`; never
-  recomputes the tree.
-- **Circuit** verifies non-membership and threads `Insert` in return-leaf order.
-- **Accumulator builder** (off-chain) rebuilds the tree from the public
-  `Released`/`BatchFulfilled` event stream and produces order-coupled witnesses.
+The guest verifies the certified burns, sorts a copy of their derived nullifiers,
+and rejects duplicates. One batch consistency proof authenticates the old root
+and the exact union with those keys. Release leaves retain submission order and
+lock groups retain nonce order. The v5 witness is a `u32be` byte length followed
+by a left-first postorder stream. The opcodes are `00 || hash[32]` (opaque
+preserved subtree), `01` (consume the next sorted new key), `02 || depth[u8]`
+(touched junction), `03 || depth[u8] || prefix[32] || left[32] || right[32]`
+(opened preserved junction), and `04 || key[32]` (opened preserved leaf).
 
-> **SDK gap:** the Rust SDK's radix SMT today exposes inclusion proofs; it needs a
-> **non-membership** witness + `Insert` returning the new root (see
-> `03-prover-service.md`). The on-chain side is unaffected (root is opaque).
+At each junction require at least one new descendant. The children with
+available regions must extend the junction prefix, agree on its bits, and match
+their respective sides. A preserved child is opaque when both children have
+old projections. Otherwise open every preserved child. Hash both child results
+for the new root. For the old projection, hash the two old children when both
+exist, pass through the sole old child, or project to the empty root. Reject
+noncanonical prefix padding, zero nonempty hashes, malformed opcodes, a stack
+above 257 entries, and any unconsumed keys or bytes. The wire bounds count-driven
+allocations by the remaining bytes and the element size. It also checks the
+public, release, burn and lock group counts before using them to verify a proof.
+
+The vault stores one `spentRoot` and updates it once per successful batch.
+Replay starts at the empty root, follows indexed batch transitions, rejects
+repeated nullifiers and checks each new root. To use a rebuilt snapshot for
+proving, compare its final root with the pinned vault's root at the log cutoff.
 
 ---
 
@@ -316,9 +333,11 @@ fee. Debits and the nullifier-root update roll back if settlement reverts.
   batch, leaving the lock balances and `spentRoot` unchanged.
 
 The grouped settlement protocol uses the `unicity-bridge-return-config:v2`
-configuration domain and guest wire version 4. The vault ABI carries the third
+configuration domain and guest wire version 5. The vault ABI carries the third
 word on each lock reference. It requires a freshly deployed vault with the
-rebuilt guest's verifying key and an empty accumulator and lock state.
+rebuilt guest's verifying key and an empty accumulator and lock state. Start the
+return service with a fresh state directory. It records protocol 5 and the
+deployment config hash before first journal use.
 
 ---
 
@@ -338,7 +357,7 @@ protocol/vectors/
   lock/        *.json           # LockRecord → lockDigest; Lock event bytes
   reason/      *.json           # BridgeBackReason fields → canonical CBOR bytes
   nullifier/   *.json           # (stateId, txHash, configHash) → burnTransitionId, nullifier
-  accumulator/ *.json           # ordered nullifier stream → roots; non-membership witnesses
+  accumulator/ *.json           # nullifier stream → radix roots and terminal-leaf certificates
   public/      *.json           # PublicValues struct → abi bytes; ReturnLeaf[]/lockRef[] → roots
   token/       *.cbor + *.json  # full burned-token blobs → relation outputs (M2+)
 ```

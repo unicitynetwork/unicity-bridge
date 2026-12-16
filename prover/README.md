@@ -119,7 +119,13 @@ byte for byte; the `Guest ELF` workflow runs it on every change to those paths.
 The SP1 image and `cargo-prove` are pinned by digest and `cargo prove build`
 runs `--locked`, which is what makes the rebuild deterministic.
 
-The grouped protocol requires a fresh vault and a fresh service state directory.
+Protocol 5 changes the replay accumulator to RSMT and uses one proof per batch.
+Deploy a fresh EVM vault with the rebuilt guest key, a fresh configuration record
+for its address, and empty accumulator and lock state. Keep old deployments and
+journals with their original releases. The v5 service rejects an unmarked,
+nonempty state directory or a marker for a different protocol or deployment.
+For live proving, the EVM watcher must provide the pinned vault's `spentRoot`
+at the same block through which it fetched the settlement events.
 Use the publicly derived key from the `vkey` target when deploying. Supply the
 new deployment manifest explicitly as `BRIDGE_DEPLOYMENT_CONFIG`.
 `run-return-service.sh` also requires an explicit `BRIDGE_RETURN_STATE_DIR` and

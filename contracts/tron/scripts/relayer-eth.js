@@ -92,7 +92,8 @@ async function retried(what, read, { retries, delayMs } = RPC_RETRY) {
 async function settledLog(vault, fromBlock, confirmations = 1, retry = RPC_RETRY) {
   const provider = vault.runner.provider ?? vault.runner;
   const head = await retried("block number", () => provider.getBlockNumber(), retry);
-  const final = Math.max(head - (confirmations - 1), fromBlock);
+  const final = head - (confirmations - 1);
+  if (final < fromBlock) throw new Error("confirmed log cutoff is before the vault deployment block");
   const events = [];
   for (let start = fromBlock; start <= final; start += LOG_WINDOW) {
     const end = Math.min(start + LOG_WINDOW - 1, final);
@@ -102,8 +103,11 @@ async function settledLog(vault, fromBlock, confirmations = 1, retry = RPC_RETRY
     }
   }
   const grouped = groupBatches(events);
-  const root = await retried("spentRoot", () => vault.spentRoot({ blockTag: final }), retry);
-  return { batches: grouped.batches, spent_root: hex32(root) };
+  const [root, configHash] = await Promise.all([
+    retried("spentRoot", () => vault.spentRoot({ blockTag: final }), retry),
+    retried("CONFIG_HASH", () => vault.CONFIG_HASH({ blockTag: final }), retry),
+  ]);
+  return { batches: grouped.batches, spent_root: hex32(root), config_hash: hex32(configHash) };
 }
 
 function normalizeLog(log) {

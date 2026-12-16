@@ -38,6 +38,7 @@ pub struct ChainEvents {
     confirm: Option<String>,
     receipt: Option<String>,
     timeout: Duration,
+    expected_config_hash: Option<[u8; 32]>,
     /// Always `rebuild_verified`, except in tests that hold a rebuild in flight.
     rebuild: Rebuild,
 }
@@ -148,6 +149,7 @@ impl ChainEvents {
             confirm: command("BRIDGE_RETURN_CONFIRM_CMD"),
             receipt: command("BRIDGE_RETURN_RECEIPT_CMD"),
             timeout: Duration::from_secs(600),
+            expected_config_hash: None,
             rebuild: rebuild_verified,
         }
     }
@@ -158,12 +160,18 @@ impl ChainEvents {
             confirm: None,
             receipt: None,
             timeout: Duration::from_secs(600),
+            expected_config_hash: None,
             rebuild: rebuild_verified,
         }
     }
 
     pub fn with_timeout(self, timeout: Duration) -> Self {
         Self { timeout, ..self }
+    }
+
+    pub fn with_deployment_config(mut self, config_hash: [u8; 32]) -> Self {
+        self.expected_config_hash = Some(config_hash);
+        self
     }
 
     /// Whether a live watcher is configured — `false` means the vault is assumed
@@ -297,8 +305,8 @@ impl ChainEvents {
     }
 
     /// Fetch the current settlement log and rebuild the accumulator, verifying the
-    /// reconstructed root against the vault's live `spentRoot` when the watcher
-    /// reports it. The returned accumulator's `spent_root` equals the value the
+    /// reconstructed root against the vault's `spentRoot` at the watcher's log cutoff.
+    /// The returned accumulator's `spent_root` equals the value the
     /// vault will check `spent_root_old` against in `fulfillBatch`.
     ///
     /// The rebuild hashes every spent nullifier's path, so it runs on the blocking pool:
@@ -325,7 +333,14 @@ impl ChainEvents {
             // No watcher: pristine vault. `rebuild_verified` over an empty log
             // yields `spent_root = 0` with no on-chain assertion.
             Backend::None => Ok(SettledLog::default()),
-            Backend::Command(cmd) => run_events_command(cmd, self.timeout).await,
+            Backend::Command(cmd) => {
+                let log = run_events_command(cmd, self.timeout).await?;
+                if self.expected_config_hash.is_some() && self.expected_config_hash != log.config_hash {
+                    return Err(ChainSyncError::Decode("events command config_hash does not match the pinned vault".into()));
+                }
+                Ok(log)
+            }
+
         }
     }
 }
@@ -372,7 +387,11 @@ async fn run_events_command(cmd: &str, timeout: Duration) -> Result<SettledLog, 
             snippet(stdout.trim()),
         ))
     })?;
-    parse_settled_log(&json).map_err(|e| ChainSyncError::Decode(e.to_string()))
+    let log = parse_settled_log(&json).map_err(|e| ChainSyncError::Decode(e.to_string()))?;
+    if log.on_chain_spent_root.is_none() {
+        return Err(ChainSyncError::Decode("events command must report spent_root at the log cutoff".into()));
+    }
+    Ok(log)
 }
 
 fn snippet(s: &str) -> String {
@@ -421,6 +440,7 @@ mod tests {
             confirm: None,
             receipt: None,
             timeout: Duration::from_secs(5),
+            expected_config_hash: None,
             rebuild: rebuild_verified,
         }
     }
@@ -430,6 +450,22 @@ mod tests {
             receipt: Some(cmd.to_string()),
             ..ChainEvents::none().with_timeout(Duration::from_secs(5))
         }
+    }
+
+    #[tokio::test]
+    async fn live_snapshot_rejects_a_different_vault_with_the_same_root() {
+        let root = "00".repeat(32);
+        let other_vault = "01".repeat(32);
+        let command = format!(r#"echo '{{"batches":[],"spent_root":"{root}","config_hash":"{other_vault}"}}'"#);
+        let err = events(&command).with_deployment_config([2; 32]).synced_accumulator(Vec::new()).await.unwrap_err();
+        assert!(err.to_string().contains("does not match the pinned vault"));
+        assert!(events(&command).with_deployment_config([1; 32]).synced_accumulator(Vec::new()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn live_snapshot_requires_a_vault_root_at_the_log_cutoff() {
+        let err = events(r#"echo '{"batches":[]}'"#).synced_accumulator(Vec::new()).await.unwrap_err();
+        assert!(err.to_string().contains("must report spent_root"));
     }
 
     #[tokio::test]
@@ -610,7 +646,7 @@ mod tests {
             intake: None,
             chain_events: ChainEvents {
                 rebuild: rebuild_until_health_answers,
-                ..events(r#"echo '{"batches":[]}'"#)
+                ..events(r#"echo '{"batches":[],"spent_root":"0000000000000000000000000000000000000000000000000000000000000000"}'"#)
             },
             drain: crate::shutdown::Drain::default(),
             submits: false,

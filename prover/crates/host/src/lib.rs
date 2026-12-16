@@ -17,10 +17,7 @@ use bridge_return_core::{
 use bridge_return_guest::{
     execute, execute_wire, BridgeBurnWitness, BurnVerification, GuestInput, RelationWitness,
 };
-use bridge_return_sdk_ext::accumulator::{
-    insert as accumulator_insert, verify_non_member, NonMembershipTerminal, NonMembershipWitness,
-    SmtProofStep, EMPTY_TREE_ROOT,
-};
+use bridge_return_sdk_ext::rsmt::{verify_non_member, NullifierTree, EMPTY_TREE_ROOT};
 use bridge_return_sdk_ext::bridge::{
     decode_bridged_payment_data, BridgeLockJustification, TRON_USDT_LOCK_JUSTIFICATION_TAG,
 };
@@ -262,6 +259,7 @@ fn check_accumulator(v: &Value) -> Result<()> {
         ));
     }
 
+    let mut tree = NullifierTree::new();
     let mut running = EMPTY_TREE_ROOT;
     for (idx, nullifier) in nullifiers.iter().enumerate() {
         let entry = &witnesses[idx];
@@ -275,14 +273,15 @@ fn check_accumulator(v: &Value) -> Result<()> {
                 "accumulator witness {idx} against_root mismatch"
             )));
         }
-        let witness = non_membership_witness_from_json(entry)?;
+        let witness = bytes_field(entry, "proof")?;
         if !verify_non_member(&running, nullifier, &witness) {
             return Err(HostError::Check(format!(
                 "accumulator witness {idx} does not verify"
             )));
         }
-        running = accumulator_insert(&running, nullifier, &witness)
-            .ok_or_else(|| HostError::Check(format!("accumulator insert {idx} failed")))?;
+        tree.insert(*nullifier)
+            .map_err(|e| HostError::Check(format!("accumulator insert {idx} failed: {e:?}")))?;
+        running = tree.root();
         if running != roots[idx] || running != b32_field(entry, "new_root")? {
             return Err(HostError::Check(format!(
                 "accumulator root {idx} mismatch: actual=0x{} expected=0x{}",
@@ -354,10 +353,7 @@ fn check_token(token: &Value, config: &Value) -> Result<()> {
         .iter()
         .map(lock_ref_from_json)
         .collect::<Result<Vec<_>>>()?;
-    let accumulator_witnesses = array_field(input, "accumulator_witnesses")?
-        .iter()
-        .map(non_membership_witness_from_json)
-        .collect::<Result<Vec<_>>>()?;
+    let accumulator_proof = bytes_field(input, "accumulator_proof")?;
     // Two schemas: the single-burn vector carries `token_cbor`/`trust_base`/…
     // directly under `in`; the multi-burn (B>1) vector nests one such entry per
     // burn under `in.burns`. Treat the legacy single-burn shape as a one-element
@@ -377,7 +373,7 @@ fn check_token(token: &Value, config: &Value) -> Result<()> {
         return_leaves: leaves,
         sorted_lock_refs: refs,
         witness: RelationWitness {
-            accumulator_witnesses,
+            accumulator_proof,
             bridge_burns,
         },
     };
@@ -506,32 +502,6 @@ fn trust_base_from_json(v: &Value) -> Result<RootTrustBase> {
         .validate()
         .map_err(|err| HostError::Check(format!("trust base: {err}")))?;
     Ok(trust_base)
-}
-
-fn non_membership_witness_from_json(v: &Value) -> Result<NonMembershipWitness> {
-    let terminal = match str_field(&v["terminal"], "kind")? {
-        "empty" => NonMembershipTerminal::Empty,
-        "occupied" => NonMembershipTerminal::Occupied {
-            key: b32_field(&v["terminal"], "key")?,
-        },
-        other => {
-            return Err(HostError::Check(format!(
-                "unknown accumulator terminal kind {other}"
-            )))
-        }
-    };
-    let steps = array_field(v, "steps")?
-        .iter()
-        .map(|step| {
-            Ok(SmtProofStep::new(
-                u8::try_from(u64_field(step, "depth")?).map_err(|_| {
-                    HostError::Check("accumulator step depth exceeds u8".to_string())
-                })?,
-                b32_field(step, "sibling_hash")?,
-            ))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(NonMembershipWitness::new(terminal, steps))
 }
 
 fn str_field<'a>(v: &'a Value, field: &str) -> Result<&'a str> {

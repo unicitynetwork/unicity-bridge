@@ -1,5 +1,5 @@
 //! Reference generator for the Unicity bridge cross-stack conformance vectors.
-//! `BRIDGE_PROTO_VERSION = 4`. See ../../interop.md.
+//! `BRIDGE_PROTO_VERSION = 5`. See ../../interop.md.
 //!
 //! Implemented (unambiguous hash / ABI / CBOR derivations): `config`, `lock`,
 //! `reason`, `nullifier`, `public`. Stubbed (need the SDK SMT / token relation):
@@ -290,7 +290,7 @@ fn main() {
             .join(", ")
     );
     write(&base, "accumulator", "accumulator-00.json", Obj::new()
-        .str("description", "Ordered nullifier accumulator inserts (00 §6); each witness is valid against the intermediate root after prior inserts")
+        .str("description", "Radix nullifier roots with terminal-leaf absence certificates for each prior root")
         .obj("in", Obj::new()
             .hex("empty_root", &accumulator::EMPTY_TREE_ROOT)
             .raw("nullifiers", nullifiers_arr))
@@ -332,7 +332,7 @@ fn main() {
         .raw("invalid", format!("[{}]", invalid_arr.join(", ")))
         .render());
 
-    println!("done — implemented groups written; token/ is still a stub (see its README).");
+    println!("done — token vectors are regenerated separately with bridge-return-host.");
 }
 
 // ---- helpers ---------------------------------------------------------------
@@ -368,31 +368,12 @@ fn witness_json(
     nullifier: &[u8; 32],
     against_root: &[u8; 32],
     new_root: &[u8; 32],
-    witness: &accumulator::Witness,
+    witness: &[u8],
 ) -> String {
-    let terminal = match witness.terminal {
-        accumulator::Terminal::Empty => Obj::new().str("kind", "empty").render_inline(),
-        accumulator::Terminal::Occupied(key) => Obj::new()
-            .str("kind", "occupied")
-            .hex("key", &key)
-            .render_inline(),
-    };
-    let steps = witness
-        .steps
-        .iter()
-        .map(|s| {
-            Obj::new()
-                .num("depth", s.depth as u64)
-                .hex("sibling_hash", &s.sibling_hash)
-                .render_inline()
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
     Obj::new()
         .hex("nullifier", nullifier)
         .hex("against_root", against_root)
         .hex("new_root", new_root)
-        .raw("terminal", terminal)
-        .raw("steps", format!("[{steps}]"))
+        .hex("proof", witness)
         .render_inline()
 }

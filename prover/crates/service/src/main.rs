@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use bridge_return_service::{
     clock::Clock,
-    config::ServiceConfig,
+    config::{ProveMode, ServiceConfig},
     domain::policy::BatchPolicy,
     load_intake, load_submitter,
     orchestrator::Orchestrator,
@@ -34,14 +34,20 @@ async fn main() {
     tracing::info!("envelope intake enabled (deployment config + trust base loaded)");
     // Checked before the journal is opened, so a deployment that cannot run them touches
     // nothing.
-    let chain_events = ChainEvents::from_env().with_timeout(config.command_timeout);
+    let chain_events = ChainEvents::from_env()
+        .with_timeout(config.command_timeout)
+        .with_deployment_config(intake.config_hash());
+    if config.prove_mode == ProveMode::Sp1Groth16 && !chain_events.is_live() {
+        eprintln!("refusing to start: BRIDGE_RETURN_EVENTS_CMD must read the vault root and settlement logs");
+        std::process::exit(2);
+    }
     if let Err(err) = chain_events.check_commands().await {
         eprintln!("refusing to start: {err}");
         std::process::exit(2);
     }
     let clock = Clock::default();
     let store = match &config.state_dir {
-        Some(dir) => ReturnStore::open(dir, config.retry, clock.now_ms()).unwrap_or_else(|err| {
+        Some(dir) => ReturnStore::open_for_deployment(dir, intake.config_hash(), config.retry, clock.now_ms()).unwrap_or_else(|err| {
             eprintln!("cannot open state directory {}: {err}", dir.display());
             std::process::exit(2);
         }),

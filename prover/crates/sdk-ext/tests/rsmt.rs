@@ -85,3 +85,68 @@ fn terminal_certificates_allow_divergence_before_root_and_inside_edge() {
     let path_left = tree.non_membership_witness(&key(0x10, 2)).unwrap();
     assert!(!verify_non_member(&tree.root(), &bad_query, &path_left));
 }
+
+#[test]
+fn batch_proof_preserves_prior_subtrees_and_matches_independent_union() {
+    use bridge_return_sdk_ext::rsmt::batch_roots;
+    let mut keys = vec![key(0x10, 0), key(0x10, 1), key(0x10, 7), key(0x20, 0)];
+    let mut tree = NullifierTree::new();
+    for &key in &keys {
+        tree.insert(key).unwrap();
+    }
+    for mut new in [
+        vec![key(0x11, 0), key(0x90, 0), key(0x10, 2)],
+        vec![key(0x08, 0), key(0x10, 6), key(0x90, 1)],
+    ] {
+        let (proof, next) = tree.prove_batch(&new).unwrap();
+        new.sort_unstable();
+        keys.extend(&new);
+        keys.sort_unstable();
+        assert_eq!(
+            batch_roots(&proof, &new),
+            Some((tree.root(), independent_root(&keys)))
+        );
+        assert_eq!(next.root(), independent_root(&keys));
+
+        let mut duplicate = new.clone();
+        duplicate[1] = duplicate[0];
+        assert!(tree.prove_batch(&duplicate).is_err());
+        assert!(next.prove_batch(&new).is_err());
+        assert!(batch_roots(&proof, &duplicate).is_none());
+        assert!(batch_roots(&proof, &new[..2]).is_none());
+        assert!(batch_roots(&proof[..proof.len() - 1], &new).is_none());
+        let mut trailing = proof;
+        trailing.push(1);
+        assert!(batch_roots(&trailing, &new).is_none());
+        tree = next;
+    }
+}
+
+#[test]
+fn batch_proof_checks_openings_and_child_order_on_a_new_edge() {
+    use bridge_return_sdk_ext::rsmt::batch_roots;
+    let mut tree = NullifierTree::new();
+    tree.insert(key(0x40, 0)).unwrap();
+    tree.insert(key(0x40, 1)).unwrap();
+    let keys = [key(0x80, 0)];
+    let (proof, next) = tree.prove_batch(&keys).unwrap();
+    assert_eq!(batch_roots(&proof, &keys), Some((tree.root(), next.root())));
+    assert_eq!(proof[0], 3);
+
+    let mut opaque = vec![0];
+    opaque.extend_from_slice(&tree.root());
+    opaque.extend_from_slice(&proof[98..]);
+    assert!(batch_roots(&opaque, &keys).is_none());
+
+    let mut bad_padding = proof.clone();
+    bad_padding[33] |= 1;
+    assert!(batch_roots(&bad_padding, &keys).is_none());
+
+    let mut wrong_order = vec![1];
+    wrong_order.extend_from_slice(&proof[..98]);
+    wrong_order.extend_from_slice(&proof[99..]);
+    assert!(batch_roots(&wrong_order, &keys).is_none());
+    let mut bad_depth = proof;
+    *bad_depth.last_mut().unwrap() = 255;
+    assert!(batch_roots(&bad_depth, &keys).is_none());
+}

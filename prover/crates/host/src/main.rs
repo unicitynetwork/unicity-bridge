@@ -399,7 +399,7 @@ fn s2_rebuild(input_path: Option<String>) -> bridge_return_host::Result<()> {
     let acc = rebuild_verified(&log)?;
     let h = |b: &[u8]| format!("0x{}", hex::encode(b));
     let mut out = serde_json::json!({
-        "batches_replayed": log.batches.len(),
+        "batches_replayed": acc.batches.len(),
         "spent_count": acc.spent_count,
         "spent_root": h(&acc.spent_root),
         "verified_against_chain": log.on_chain_spent_root.is_some(),
@@ -423,7 +423,7 @@ fn s2_rebuild(input_path: Option<String>) -> bridge_return_host::Result<()> {
         out["next_batch"] = serde_json::json!({
             "spent_root_old": h(&nb.spent_root_old),
             "spent_root_new": h(&nb.spent_root_new),
-            "witnesses": nb.witnesses.len(),
+            "accumulator_proof": h(&nb.proof),
         });
     }
     println!("{}", serde_json::to_string_pretty(&out).expect("serialize"));

@@ -136,7 +136,7 @@ pub fn assemble(
         return_leaves: merge.leaves.clone(),
         sorted_lock_refs: merge.lock_refs.clone(),
         witness: RelationWitness {
-            accumulator_witnesses: next.witnesses,
+            accumulator_proof: next.proof,
             bridge_burns: merge.burns,
         },
     };
@@ -226,9 +226,7 @@ mod tests {
         fixture::{build_b1_direct_bridge_fixture, build_settlement_fixture_continued},
         s2::SettledBatch,
     };
-    use bridge_return_sdk_ext::accumulator::{
-        insert, ordered_insert_witnesses, verify_non_member, NullifierTree, EMPTY_TREE_ROOT,
-    };
+    use bridge_return_sdk_ext::rsmt::{batch_roots, NullifierTree, EMPTY_TREE_ROOT};
 
     use super::*;
     use crate::store::hex32;
@@ -254,8 +252,8 @@ mod tests {
     }
 
     fn settled(nullifiers: &[[u8; 32]]) -> RebuiltAccumulator {
-        let (_, spent_root_new) =
-            ordered_insert_witnesses(&NullifierTree::new(), nullifiers).unwrap();
+        let (_, tree) = NullifierTree::new().prove_batch(nullifiers).unwrap();
+        let spent_root_new = tree.root();
         s2::rebuild(&[SettledBatch {
             nullifiers: nullifiers.to_vec(),
             spent_root_old: EMPTY_TREE_ROOT,
@@ -267,16 +265,11 @@ mod tests {
 
     fn fold(wire: &[u8]) -> ([u8; 32], [u8; 32]) {
         let input = wire::decode_guest_input(wire).unwrap();
-        let mut running = input.public_values.spent_root_old;
-        for (leaf, witness) in input
-            .return_leaves
-            .iter()
-            .zip(&input.witness.accumulator_witnesses)
-        {
-            assert!(verify_non_member(&running, &leaf.nullifier, witness));
-            running = insert(&running, &leaf.nullifier, witness).unwrap();
-        }
-        (running, input.public_values.spent_root_new)
+        let mut keys: Vec<_> = input.return_leaves.iter().map(|leaf| leaf.nullifier).collect();
+        keys.sort_unstable();
+        let (old, new) = batch_roots(&input.witness.accumulator_proof, &keys).unwrap();
+        assert_eq!(old, input.public_values.spent_root_old);
+        (new, input.public_values.spent_root_new)
     }
 
     #[test]

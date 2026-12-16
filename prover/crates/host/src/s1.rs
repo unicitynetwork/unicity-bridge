@@ -22,7 +22,7 @@ use bridge_return_guest::{
     BurnVerification, GuestInput, RelationWitness,
 };
 use unicity_token::api::StateId;
-use bridge_return_sdk_ext::accumulator::{ordered_insert_witnesses, NullifierTree};
+use bridge_return_sdk_ext::rsmt::NullifierTree;
 use bridge_return_sdk_ext::bridge::{
     bridge_lock_obligations_for_token_certified, decode_bridged_payment_data,
     BridgeConfig as SdkBridgeConfig, BridgeLockObligation,
@@ -224,14 +224,14 @@ pub fn build_certified_guest_input_batch(
     let tree = NullifierTree::new();
     let leaves = burns.iter().map(|burn| burn.leaf).collect::<Vec<_>>();
     let nullifiers = leaves.iter().map(|leaf| leaf.nullifier).collect::<Vec<_>>();
-    let (accumulator_witnesses, spent_root_new) = ordered_insert_witnesses(&tree, &nullifiers)
+    let (accumulator_proof, next) = tree.prove_batch(&nullifiers)
         .map_err(|err| HostError::Check(format!("accumulator witness build failed: {err:?}")))?;
     let public_values = PublicValues {
         domain_tag: domain_tag(),
         config_hash: config_hash(&config),
         trust_base_hash,
         spent_root_old: tree.root(),
-        spent_root_new,
+        spent_root_new: next.root(),
         return_root: return_root(&leaves),
         lock_ref_root: lock_ref_root(&sorted_lock_refs)
             .map_err(|err| HostError::Check(format!("lock ref root: {err:?}")))?,
@@ -254,7 +254,7 @@ pub fn build_certified_guest_input_batch(
         return_leaves: leaves,
         sorted_lock_refs,
         witness: RelationWitness {
-            accumulator_witnesses,
+            accumulator_proof,
             bridge_burns,
         },
     })

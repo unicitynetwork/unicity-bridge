@@ -110,3 +110,24 @@ fn service_rejects_legacy_manifest_before_opening_either_journal() {
     assert!(!sandbox.selected.exists());
     assert_eq!(fs::read(&sandbox.legacy).unwrap(), LEGACY_JOURNAL);
 }
+
+#[test]
+fn v5_store_refuses_unmarked_or_foreign_state_without_touching_its_journal() {
+    use bridge_return_service::store::ReturnStore;
+    let old = tempfile::tempdir().unwrap();
+    let legacy = old.path().join("journal.jsonl");
+    fs::write(&legacy, LEGACY_JOURNAL).unwrap();
+    assert!(ReturnStore::open_for_deployment(old.path(), [1; 32], Default::default(), 0).is_err());
+    assert_eq!(fs::read(&legacy).unwrap(), LEGACY_JOURNAL);
+    assert!(!old.path().join("bridge-state-version").exists());
+
+    let fresh = tempfile::tempdir().unwrap();
+    drop(ReturnStore::open_for_deployment(fresh.path(), [1; 32], Default::default(), 0).unwrap());
+    drop(ReturnStore::open_for_deployment(fresh.path(), [1; 32], Default::default(), 0).unwrap());
+    let journal = fresh.path().join("journal.jsonl");
+    let before = fs::read(&journal).unwrap();
+    assert!(
+        ReturnStore::open_for_deployment(fresh.path(), [2; 32], Default::default(), 0).is_err()
+    );
+    assert_eq!(fs::read(&journal).unwrap(), before);
+}

@@ -39,11 +39,11 @@ fn guest_executes_b2_batch() {
 }
 
 #[test]
-fn b2_rejects_swapped_accumulator_witnesses() {
+fn b2_rejects_damaged_accumulator_proof() {
     // witness[1] is valid only against the root AFTER inserting nullifier[0];
     // swapping them must fail (the order-coupling in ZK_BACK3 §6/§7.4).
     let mut input = build_b2_direct_bridge_fixture();
-    input.witness.accumulator_witnesses.swap(0, 1);
+    input.witness.accumulator_proof[0] = 0xff;
     assert!(execute(&input).is_err());
 }
 
@@ -142,29 +142,61 @@ fn grouped_split_siblings_share_one_wide_nonce_and_two_nullifiers() {
 
     let input = split_siblings_batch();
     assert_eq!(input.return_leaves.len(), 2);
-    assert_ne!(input.return_leaves[0].nullifier, input.return_leaves[1].nullifier);
+    assert_ne!(
+        input.return_leaves[0].nullifier,
+        input.return_leaves[1].nullifier
+    );
     assert_eq!(input.sorted_lock_refs.len(), 1);
     assert_eq!(input.sorted_lock_refs[0].nonce[23], 1);
-    assert_eq!(input.sorted_lock_refs[0].gross_amount, u256_from_u64(1_000_000));
-    assert_eq!(execute_wire(&wire::encode_guest_input(&input)).unwrap().public_values, input.public_values);
+    assert_eq!(
+        input.sorted_lock_refs[0].gross_amount,
+        u256_from_u64(1_000_000)
+    );
+    assert_eq!(
+        execute_wire(&wire::encode_guest_input(&input))
+            .unwrap()
+            .public_values,
+        input.public_values
+    );
     if std::env::var_os("BRIDGE_PRINT_SIBLING_TOKEN_VECTOR").is_some() {
-        println!("{}", serde_json::to_string_pretty(&split_siblings_fixture_json(&input)).unwrap());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&split_siblings_fixture_json(&input)).unwrap()
+        );
     }
 
     let mut wrong_gross = input.clone();
     wrong_gross.sorted_lock_refs[0].gross_amount = u256_from_u64(999_999);
     wrong_gross.public_values.lock_ref_root = lock_ref_root(&wrong_gross.sorted_lock_refs).unwrap();
-    assert!(matches!(execute(&wrong_gross), Err(bridge_return_core::BridgeCoreError::WrongLockObligation)));
+    assert!(matches!(
+        execute(&wrong_gross),
+        Err(bridge_return_core::BridgeCoreError::WrongLockObligation)
+    ));
 
     let mut wrong_digest = input.clone();
     wrong_digest.sorted_lock_refs[0].digest[0] ^= 1;
-    wrong_digest.public_values.lock_ref_root = lock_ref_root(&wrong_digest.sorted_lock_refs).unwrap();
-    assert!(matches!(execute(&wrong_digest), Err(bridge_return_core::BridgeCoreError::WrongLockObligation)));
+    wrong_digest.public_values.lock_ref_root =
+        lock_ref_root(&wrong_digest.sorted_lock_refs).unwrap();
+    assert!(matches!(
+        execute(&wrong_digest),
+        Err(bridge_return_core::BridgeCoreError::WrongLockObligation)
+    ));
 
     let mut repeated_burn = input;
-    repeated_burn.return_leaves[1] = repeated_burn.return_leaves[0];
-    repeated_burn.witness.bridge_burns[1] = repeated_burn.witness.bridge_burns[0].clone();
-    repeated_burn.public_values.return_root = bridge_return_core::return_root(&repeated_burn.return_leaves);
-    repeated_burn.public_values.total_amount = bridge_return_core::sum_amounts(&repeated_burn.return_leaves);
-    assert!(matches!(execute(&repeated_burn), Err(bridge_return_core::BridgeCoreError::WrongAccumulatorWitness)));
+    let smaller =
+        usize::from(repeated_burn.return_leaves[1].amount < repeated_burn.return_leaves[0].amount);
+    repeated_burn.return_leaves[1 - smaller] = repeated_burn.return_leaves[smaller];
+    repeated_burn.witness.bridge_burns[1 - smaller] =
+        repeated_burn.witness.bridge_burns[smaller].clone();
+    repeated_burn.public_values.return_root =
+        bridge_return_core::return_root(&repeated_burn.return_leaves);
+    repeated_burn.public_values.total_amount =
+        bridge_return_core::sum_amounts(&repeated_burn.return_leaves);
+    repeated_burn.sorted_lock_refs[0].gross_amount = repeated_burn.public_values.total_amount;
+    repeated_burn.public_values.lock_ref_root =
+        lock_ref_root(&repeated_burn.sorted_lock_refs).unwrap();
+    assert!(matches!(
+        execute(&repeated_burn),
+        Err(bridge_return_core::BridgeCoreError::WrongAccumulatorWitness)
+    ));
 }

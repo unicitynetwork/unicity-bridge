@@ -201,6 +201,36 @@ impl ReturnStore {
         Self::new(Ledger::default(), Journal::Memory, retry)
     }
 
+    /// Admit only fresh or already marked v5 state for this vault.
+    pub fn open_for_deployment(
+        dir: &Path,
+        config_hash: [u8; 32],
+        retry: RetryPolicy,
+        now_ms: u128,
+    ) -> io::Result<Self> {
+        use std::{fs, io::Write};
+
+        fs::create_dir_all(dir)?;
+        let marker = dir.join("bridge-state-version");
+        let expected = format!("{} {}\n", bridge_return_core::BRIDGE_PROTO_VERSION, hex32(&config_hash));
+        match fs::read_to_string(&marker) {
+            Ok(actual) if actual == expected => {}
+            Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "bridge state version or deployment mismatch")),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if fs::read_dir(dir)?.next().transpose()?.is_some() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "nonempty state directory has no bridge state marker"));
+                }
+                let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+                temp.write_all(expected.as_bytes())?;
+                temp.as_file().sync_all()?;
+                temp.persist_noclobber(marker).map_err(|err| err.error)?;
+                fs::File::open(dir)?.sync_all()?;
+            }
+            Err(err) => return Err(err),
+        }
+        Self::open(dir, retry, now_ms)
+    }
+
     pub fn open(dir: &Path, retry: RetryPolicy, now_ms: u128) -> io::Result<Self> {
         let (mut journal, events) = Journal::open(dir)?;
         let mut ledger = Ledger::default();
