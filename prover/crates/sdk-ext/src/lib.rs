@@ -11,6 +11,7 @@ extern crate alloc;
 
 pub mod accumulator;
 pub mod bridge;
+pub mod rsmt;
 pub mod trust;
 pub mod verify;
 
