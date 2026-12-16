@@ -131,3 +131,20 @@ fn v5_store_refuses_unmarked_or_foreign_state_without_touching_its_journal() {
     );
     assert_eq!(fs::read(&journal).unwrap(), before);
 }
+
+#[test]
+fn v5_state_recovers_from_an_interrupted_first_marker_write() {
+    use bridge_return_service::store::ReturnStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let staged = dir.path().join(".bridge-state-version.pending-9Az21c");
+    fs::write(&staged, b"5 0xpartial write").unwrap();
+
+    drop(ReturnStore::open_for_deployment(dir.path(), [2; 32], Default::default(), 0).unwrap());
+    assert!(!staged.exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("bridge-state-version")).unwrap(),
+        format!("5 0x{}\n", "02".repeat(32)),
+    );
+    assert!(ReturnStore::open_for_deployment(dir.path(), [2; 32], Default::default(), 0).is_ok());
+}
