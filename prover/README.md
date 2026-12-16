@@ -122,6 +122,10 @@ runs `--locked`, which is what makes the rebuild deterministic.
 The grouped protocol requires a fresh vault and a fresh service state directory.
 Use the publicly derived key from the `vkey` target when deploying. Supply the
 new deployment manifest explicitly as `BRIDGE_DEPLOYMENT_CONFIG`.
+`run-return-service.sh` also requires an explicit `BRIDGE_RETURN_STATE_DIR` and
+passes both settings to the service. Use a separate directory for each fresh vault.
+The host image checks the derived verifying key against
+`guest-elf/bridge-return-sp1-guest.vkey`, the public key used by the Nile deployer.
 
 At start in `sp1_groth16` mode the service derives the key of the ELF at
 `SP1_GUEST_ELF` and compares it with `deployment.vkey` in

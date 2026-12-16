@@ -234,11 +234,23 @@ now **DONE on Nile ✅ (M3 complete)**:
 | Vault (real verifier + ELF vkey `0x00d57c92…`, asset `MockTRC20`) | `TTFpnc8WDddhDcQzgt45yqi8V5f6n2XZR9` |
 | `fulfillBatch` tx (real proof verified + released) | `09d565438aa70154708ee83f41c7b9c899322b6552748d7e9e0e633baf5555c8` |
 
-Energy ~287,126 (verify ~218k + settle/transfer). The procedure:
+Energy ~287,126 (verify ~218k + settle/transfer). The steps below describe the
+historical Stage C run. For a fresh grouped vault, set `ASSET_BASE58` to the
+asset contract's base58 address and run from `contracts/tron`.
+
+```sh
+node scripts/deploy-nile.js real-vault "$ASSET_BASE58" "$(cat ../../prover/guest-elf/bridge-return-sp1-guest.vkey)"
+```
+
+`TRON_VERIFIER_SP1` must identify the deployed verifier. The CLI requires the
+key pinned to the grouped ELF and prints the vault configuration only after
+reading back its `VKEY` and independently checking its `CONFIG_HASH` against
+the deployed address and v2 domain. Enable bridge-in only after both checks
+pass. The historical vaults and proofs below use their original keys.
 
 1. ✅ Deploy the real verifier → `TRON_VERIFIER_SP1` (`TN4nQ…`).
-2. ✅ Deploy a vault with the real verifier + the **current guest ELF vkey**
-   (`sp1-vkey`; `deploy-nile.js real-vault <asset>`); note its address `A`.
+2. ✅ Deploy a vault with the real verifier and the verifying key of the
+   historical Stage C ELF. Record its address `A`.
    *(The published `b1-groth16.json` vkey `0x004d10…` is from the pre-certified
    ELF — the rebuilt ELF's vkey is `0x00d57c92…`; the vault VKEY must match the
    ELF the proof is generated with.)*

@@ -4,18 +4,11 @@
 // Usage (from contracts/tron, after `npm run build` to produce artifacts/):
 //   node scripts/deploy-nile.js mock-verifier        # deploy MockProofVerifier
 //   node scripts/deploy-nile.js verifier             # deploy SP1Verifier (v6.1.0)
+//   node scripts/deploy-nile.js real-vault <asset> <grouped-vkey>
 //   node scripts/deploy-nile.js balance              # print deployer balance
 //
-// NOTE on the vault: UnicityBridgeVault's constructor requires
-//   cfg.vault == address(this)
-// On EVM you predict the CREATE address from (deployer, nonce), set cfg.vault to
-// it, and deploy. On Tron the new contract address derives from the deployment
-// *txID* (sha3omit12(txID)), and the txID covers the constructor args — so the
-// address depends on cfg.vault, which must equal the address: a circular
-// dependency with no fixed point. The vault therefore CANNOT be deployed to Tron
-// as-is; it needs a Tron-compatible variant (drop the cfg.vault arg and use
-// `address(this)`, or set it via a one-time initializer). Tracked in
-// 04-deployment.md. This script deploys the no-arg contracts only.
+// The vault stamps its own address into CONFIG_HASH. Tron derives the address
+// from the deployment transaction, so the hash is checked after deployment.
 
 const fs = require("fs");
 const path = require("path");
@@ -43,6 +36,50 @@ const LOCK_DOMAIN = "0x158b847f78b3910a5f5f42820de61abba1bf5ae1fbb29dabfba09118f
 const NULLIFIER_DOMAIN = "0xd4530e4ea58fc8e38f84506e62b421476c3eeec70f4cbebefc32688a510e2d5d";
 const REASON_TAG = 39048;
 const VKEY_PLACEHOLDER = "0x" + "00".repeat(32); // M2 mock: vkey unused by the mock verifier
+const GROUPED_VKEY_PATH = path.join(__dirname, "../../../prover/guest-elf/bridge-return-sp1-guest.vkey");
+
+function requireGroupedVkey(vkey, usage) {
+  if (!vkey) throw new Error(usage);
+  const expected = fs.readFileSync(GROUPED_VKEY_PATH, "utf8").trim();
+  if (!ethers.isHexString(expected, 32) || expected === VKEY_PLACEHOLDER) {
+    throw new Error("invalid verifying key pin for the grouped guest ELF");
+  }
+  if (!ethers.isHexString(vkey, 32) || vkey.toLowerCase() !== expected.toLowerCase()) {
+    throw new Error("vkey must match the pinned grouped guest ELF");
+  }
+  return expected;
+}
+
+function groupedConfigHash(cfg, vaultAddress) {
+  const [chainId, , asset, tokenType, coinId, reasonTag, lockDomain, nullifierDomain] = cfg;
+  return ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(
+    ["string", "uint64", "address", "address", "bytes32", "bytes32", "uint64", "bytes32", "bytes32"],
+    ["unicity-bridge-return-config:v2", chainId, vaultAddress, asset, tokenType, coinId, reasonTag, lockDomain, nullifierDomain],
+  ));
+}
+
+async function verifyVaultPins(vault, expectedVkey, expectedConfigHash) {
+  let actual;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    try {
+      actual = await Promise.all([vault.VKEY().call(), vault.CONFIG_HASH().call()]);
+      break;
+    } catch (error) {
+      if (attempt === 11) throw new Error("could not read deployed VKEY and CONFIG_HASH", { cause: error });
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
+  const [vkey, configHash] = actual;
+  for (const [field, observed, expected] of [
+    ["VKEY", vkey, expectedVkey],
+    ["CONFIG_HASH", configHash, expectedConfigHash],
+  ]) {
+    const normalized = typeof observed === "string" ? `0x${observed.replace(/^0x/i, "").toLowerCase()}` : "";
+    if (normalized !== expected.toLowerCase()) {
+      throw new Error(`deployed ${field} mismatch: expected ${expected}, got ${observed}`);
+    }
+  }
+}
 
 function loadEnv() {
   const envPath = path.join(__dirname, "..", "..", "..", ".env");
@@ -88,19 +125,17 @@ async function deployWithCtor(tronWeb, ownerHex, name, art, ctorValues) {
   if (!res.result) throw new Error(`broadcast rejected: ${JSON.stringify(res)}`);
   const hexAddr = tx.contract_address;
   const base58 = tronWeb.address.fromHex(hexAddr);
-  console.log(`  ${name} deployed at: ${base58}  (tx ${res.txid || res.transaction?.txID})`);
+  console.log(`  ${name} deployment submitted for ${base58}  (tx ${res.txid || res.transaction?.txID})`);
   return { base58, hexAddr };
 }
 
 // Deploy the Tron-compatible vault against a given verifier (base58).
-async function deployVault(tronWeb, env, addr, verifierBase58, opts = {}) {
+async function deployVault(tronWeb, env, addr, verifierBase58, { assetBase58 = env.TRON_USDT, vkey }) {
   const chainId = Number(env.TRON_CHAIN_ID || 3448148188);
-  const assetBase58 = opts.assetBase58 || env.TRON_USDT;
-  const vkey = opts.vkey || VKEY_PLACEHOLDER;
   // Pull-payment mode: settle by crediting owed[] (recipients withdraw), so a
   // blocklisted/reverting recipient can't brick the batch (§9). Opt in per deploy
-  // via opts.pullPayments or TRON_PULL_PAYMENTS=1 (recommended for USDT).
-  const pullPayments = (opts.pullPayments ?? env.TRON_PULL_PAYMENTS === "1") === true;
+  // via TRON_PULL_PAYMENTS=1 (recommended for USDT).
+  const pullPayments = env.TRON_PULL_PAYMENTS === "1";
   const assetEvmHex = tronWeb.address.toHex(assetBase58).slice(2).toLowerCase(); // drop 41 prefix
   const ownerHex = tronWeb.address.toHex(addr);
   const cfg = [
@@ -126,18 +161,12 @@ async function deployVault(tronWeb, env, addr, verifierBase58, opts = {}) {
     [cfg, toEvm(tronWeb, verifierBase58), vkey, toEvm(tronWeb, addr), pullPayments],
   );
 
-  // Poll for the deployed code, then read CONFIG_HASH to confirm the stamp.
+  // Only print the configuration to use after both immutable pins match.
   const vaultContract = tronWeb.contract(vaultArt.abi, hexAddr);
-  let configHash = null;
-  for (let i = 0; i < 12 && configHash === null; i++) {
-    await new Promise((r) => setTimeout(r, 3000));
-    try {
-      configHash = await vaultContract.CONFIG_HASH().call();
-    } catch (_) {
-      /* not yet confirmed */
-    }
-  }
-  console.log(`  CONFIG_HASH: ${configHash}`);
+  const configHash = groupedConfigHash(cfg, toEvm(tronWeb, hexAddr));
+  await verifyVaultPins(vaultContract, vkey, configHash);
+  console.log(`  verified VKEY:        ${vkey}`);
+  console.log(`  verified CONFIG_HASH: ${configHash}`);
   console.log(`  tokenType:   ${cfg[3]}`);
   console.log(`  coinId:      ${cfg[4]}`);
   console.log("\nSet in .env:");
@@ -161,7 +190,17 @@ async function deployNoArg(tronWeb, label, art) {
 }
 
 async function main() {
+  const [cmd = "balance", target, suppliedVkey] = process.argv.slice(2);
+  const realVault = cmd === "real-vault";
+  const vaultOnly = cmd === "vault-only";
+  const usage = realVault
+    ? "usage: real-vault <asset base58> <grouped-vkey> (needs TRON_VERIFIER_SP1 in .env)"
+    : "usage: vault-only <verifier base58> <grouped-vkey> (uses TRON_USDT in .env)";
+  if ((realVault || vaultOnly) && !target) throw new Error(usage);
+  const vkey = realVault || vaultOnly ? requireGroupedVkey(suppliedVkey, usage) : undefined;
+
   const env = loadEnv();
+  if ((realVault && !env.TRON_VERIFIER_SP1) || (vaultOnly && !env.TRON_USDT)) throw new Error(usage);
   const base = (env.TRON_RPC_URL || "https://nile.trongrid.io").replace(/\/$/, "");
   const tronWeb = new TronWeb({
     fullHost: base,
@@ -169,7 +208,6 @@ async function main() {
     headers: env.TRON_API_KEY ? { "TRON-PRO-API-KEY": env.TRON_API_KEY } : {},
   });
 
-  const cmd = process.argv[2] || "balance";
   // The deployer is the account the private key controls (TronWeb sets
   // defaultAddress from TRON_SK) — not necessarily env.TRON_ACCOUNT.
   const addr = tronWeb.defaultAddress.base58;
@@ -200,28 +238,22 @@ async function main() {
       "MockProofVerifier",
       artifact("MockProofVerifier", "test/MockProofVerifier.sol/MockProofVerifier.json"),
     );
-    await deployVault(tronWeb, env, addr, verifierAddr);
-  } else if (cmd === "vault-only") {
-    // Retry just the vault against an already-deployed verifier (argv[3]).
-    const verifierAddr = process.argv[3];
-    if (!verifierAddr) throw new Error("usage: vault-only <verifier base58 address>");
-    await deployVault(tronWeb, env, addr, verifierAddr);
-  } else if (cmd === "real-vault") {
-    // Stage C vault: real SP1Verifier + bundle vkey + a chosen asset (argv[3]).
-    const asset = process.argv[3];
-    // Default = current guest ELF vkey (sp1-vkey target/sp1/bridge-return-sp1-guest);
-    // pass argv[4] to override. MUST match the ELF the proof is generated with.
-    const vkey = process.argv[4] || "0x00c34ae0ebb63e86218a754892813f4744b2f6c9ed613c085ea40999b16ce3ad";
-    if (!env.TRON_VERIFIER_SP1 || !asset)
-      throw new Error("usage: real-vault <asset base58>  (needs TRON_VERIFIER_SP1 in .env)");
-    await deployVault(tronWeb, env, addr, env.TRON_VERIFIER_SP1, { assetBase58: asset, vkey });
+    await deployVault(tronWeb, env, addr, verifierAddr, { vkey: VKEY_PLACEHOLDER });
+  } else if (vaultOnly) {
+    await deployVault(tronWeb, env, addr, target, { vkey });
+  } else if (realVault) {
+    await deployVault(tronWeb, env, addr, env.TRON_VERIFIER_SP1, { assetBase58: target, vkey });
   } else {
     console.error(`unknown command: ${cmd}`);
     process.exit(1);
   }
 }
 
-main().catch((e) => {
-  console.error(e.message || e);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((e) => {
+    console.error(e.message || e);
+    process.exit(1);
+  });
+}
+
+module.exports = { groupedConfigHash, verifyVaultPins };

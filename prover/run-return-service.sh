@@ -2,7 +2,9 @@
 set -euo pipefail
 export BRIDGE_RETURN_BIND=127.0.0.1:8787
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-export BRIDGE_DEPLOYMENT_CONFIG="${BRIDGE_DEPLOYMENT_CONFIG:-$ROOT/deployments/sepolia/sepolia-usdc.json}"
+: "${BRIDGE_DEPLOYMENT_CONFIG:?set a deployment manifest for the grouped-settlement vault}"
+: "${BRIDGE_RETURN_STATE_DIR:?set a state directory for this grouped-settlement deployment}"
+export BRIDGE_DEPLOYMENT_CONFIG BRIDGE_RETURN_STATE_DIR
 RELAYER="${BRIDGE_RELAYER:-relayer-eth.js}"
 export TRUST_BASE_PATH="$ROOT/bft-trustbase.testnet2.json"
 export BRIDGE_RETURN_PROVE_MODE=sp1_groth16
@@ -22,7 +24,6 @@ export BRIDGE_RETURN_CONFIRM_CMD="PATH=\"$HOME/relayer-node/bin:\$PATH\" node $R
 # A settlement the relayer broadcast without seeing it settle is looked up through this, and
 # the batch fails only once its transaction is known not to land.
 export BRIDGE_RETURN_RECEIPT_CMD="PATH=\"$HOME/relayer-node/bin:\$PATH\" node $ROOT/contracts/tron/scripts/$RELAYER receipt --stdin"
-export BRIDGE_RETURN_STATE_DIR="$ROOT/prover/target/bridge-return-service/state"
 export BRIDGE_RETURN_IDLE_WAIT_SECS=0
 export BRIDGE_RETURN_MAX_BATCH_SIZE=8
 export RUST_LOG=bridge_return_service=info,tower_http=info

@@ -1,0 +1,112 @@
+#![cfg(unix)]
+
+use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const LEGACY_JOURNAL: &[u8] = b"legacy pending return\n";
+
+struct Sandbox {
+    dir: tempfile::TempDir,
+    launcher: PathBuf,
+    binary: PathBuf,
+    legacy: PathBuf,
+    selected: PathBuf,
+    manifest: PathBuf,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let launcher = root.join("prover/run-return-service.sh");
+        let binary = root.join("prover/target/release/bridge-return-service");
+        let legacy = root.join("prover/target/bridge-return-service/state/journal.jsonl");
+        let selected = root.join("fresh state");
+        let manifest = root.join("deployment.json");
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, LEGACY_JOURNAL).unwrap();
+        fs::write(&launcher, include_str!("../../../run-return-service.sh")).unwrap();
+        Self {
+            dir,
+            launcher,
+            binary,
+            legacy,
+            selected,
+            manifest,
+        }
+    }
+
+    fn run(&self, manifest: Option<&Path>, state: Option<&Path>) -> Output {
+        let mut command = Command::new("bash");
+        command
+            .arg(&self.launcher)
+            .env_remove("BRIDGE_DEPLOYMENT_CONFIG")
+            .env_remove("BRIDGE_RETURN_STATE_DIR")
+            .env_remove("BRIDGE_CONFIG_HASH");
+        if let Some(path) = manifest {
+            command.env("BRIDGE_DEPLOYMENT_CONFIG", path);
+        }
+        if let Some(path) = state {
+            command.env("BRIDGE_RETURN_STATE_DIR", path);
+        }
+        command.output().unwrap()
+    }
+}
+
+#[test]
+fn launcher_requires_explicit_manifest_and_state_paths() {
+    let sandbox = Sandbox::new();
+    for (manifest, expected) in [
+        (None, "BRIDGE_DEPLOYMENT_CONFIG"),
+        (Some(sandbox.manifest.as_path()), "BRIDGE_RETURN_STATE_DIR"),
+    ] {
+        let result = sandbox.run(manifest, None);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected));
+    }
+    assert_eq!(fs::read(&sandbox.legacy).unwrap(), LEGACY_JOURNAL);
+}
+
+#[test]
+fn launcher_passes_selected_state_to_the_binary_without_touching_legacy_journal() {
+    let sandbox = Sandbox::new();
+    fs::write(&sandbox.binary, b"#!/bin/sh\nset -eu\nmkdir -p \"$BRIDGE_RETURN_STATE_DIR\"\nprintf '%s' \"$BRIDGE_DEPLOYMENT_CONFIG\" >> \"$BRIDGE_RETURN_STATE_DIR/journal.jsonl\"\n").unwrap();
+    fs::set_permissions(&sandbox.binary, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(&sandbox.manifest, b"{}\n").unwrap();
+    let result = sandbox.run(Some(&sandbox.manifest), Some(&sandbox.selected));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.selected.join("journal.jsonl")).unwrap(),
+        sandbox.manifest.to_str().unwrap()
+    );
+    assert_eq!(fs::read(&sandbox.legacy).unwrap(), LEGACY_JOURNAL);
+}
+
+#[test]
+fn service_rejects_legacy_manifest_before_opening_either_journal() {
+    let sandbox = Sandbox::new();
+    symlink(env!("CARGO_BIN_EXE_bridge-return-service"), &sandbox.binary).unwrap();
+    fs::write(
+        &sandbox.manifest,
+        include_bytes!("../../../../deployments/sepolia/sepolia-usdc.json"),
+    )
+    .unwrap();
+    fs::write(
+        sandbox.dir.path().join("bft-trustbase.testnet2.json"),
+        include_bytes!("../../../../bft-trustbase.testnet2.json"),
+    )
+    .unwrap();
+    let result = sandbox.run(Some(&sandbox.manifest), Some(&sandbox.selected));
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr)
+        .contains("deployment config_hash must match the grouped-settlement configuration"));
+    assert!(!sandbox.selected.exists());
+    assert_eq!(fs::read(&sandbox.legacy).unwrap(), LEGACY_JOURNAL);
+}

@@ -54,6 +54,7 @@ RUN cd /src/prover/guest-elf && sha256sum -c bridge-return-sp1-guest.sha256 \
 RUN /out/bin/bridge-return-host sp1-vkey /out/sp1/bridge-return-sp1-guest > /out/sp1/vkey.json \
  && cat /out/sp1/vkey.json \
  && node_vkey=$(sed -n 's/.*"vkey": *"\([^"]*\)".*/\1/p' /out/sp1/vkey.json) && test -n "$node_vkey" && echo "$node_vkey" > /out/sp1/vkey.txt \
+ && cmp /out/sp1/vkey.txt /src/prover/guest-elf/bridge-return-sp1-guest.vkey \
  && if [ -n "$GUEST_DEPLOYMENT" ]; then \
       grep -q "\"vkey\": \"$node_vkey\"" "/src/deployments/$GUEST_DEPLOYMENT" \
         || { echo "guest verifying key $node_vkey is not the one $GUEST_DEPLOYMENT pins"; exit 1; }; \

@@ -378,18 +378,23 @@ network table and needs a release.
 
 **Prover program change.** Any change to the guest, including reading a new
 token format, changes the verifying key, and the key is immutable in the vault.
-The paper's procedure, followed on 2026-09-21:
+For a fresh grouped deployment, follow these steps.
 
 1. Build the program with the `guest-from-source` target of
-   `prover/Dockerfile`, commit its output to `prover/guest-elf/`, derive the
-   key, and record the program hash. The source build is not reproducible, so
-   the committed ELF is the program from then on.
+   `prover/Dockerfile`. Commit the ELF and its hash to `prover/guest-elf/`.
+   Derive the verifying key with `bridge-return-host sp1-vkey <elf>` and record
+   it in `bridge-return-sp1-guest.vkey`. CI checks the source build against the
+   committed ELF, and the host image checks the derived key against the pin.
 2. Deploy a new vault with `contracts/tron/scripts/deploy-nile.js real-vault
-   <asset> <vkey>`; the same verifier contract is reused. Freeze
+   <asset> <grouped-vkey>`, using the public key in
+   `prover/guest-elf/bridge-return-sp1-guest.vkey`. The CLI checks the deployed
+   `VKEY` and v2 `CONFIG_HASH` before reporting the vault configuration. Freeze
    `deployments/<net>/<asset>-vN.json` with the config the host derives
    (`emit-config`) and check it equals the on-chain `CONFIG_HASH`.
 3. Allow-list the current validator set on the new vault. Point the plugin
-   manifest, the wallet and the service at it.
+   manifest and wallet at the verified vault. Start the new service with an
+   explicit grouped `BRIDGE_DEPLOYMENT_CONFIG` and its own
+   `BRIDGE_RETURN_STATE_DIR` before enabling bridge-in.
 4. Stop bridge-in against the old vault. **Return every outstanding token
    through the old vault under the old program first**: the new vault knows
    nothing about the old locks. Value left in the old vault when it is
