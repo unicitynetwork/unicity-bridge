@@ -117,6 +117,7 @@ Service environment (defaults from `prover/docker/entrypoint.sh`):
 | `BRIDGE_RETURN_PROOF_DIR` | `/data/proofs` | proof bundles |
 | `TRON_SK`, `TRON_VAULT`, `TRON_RPC_URL` | none, none, Nile | settlement and chain sync, through the relayer |
 | `ETH_CONFIRM_RPC_URL`, `TRON_CONFIRM_RPC_URL` | none | a second RPC, independent of `ETH_RPC_URL`/`TRON_RPC_URL`, through which the relayer confirms a release the service did not see settle (§5). The image's entrypoint sets `BRIDGE_RETURN_CONFIRM_CMD`, so without this the service refuses to start; set `BRIDGE_RETURN_CONFIRM_CMD` empty to run without a second RPC, in which case such returns stay `submitted` |
+| `BRIDGE_RETURN_VAULT_CMD` | `relayer-eth.js identity` for standard EVM launches | reads the current vault's `VKEY` and `CONFIG_HASH` at the confirmed cutoff before a Groth16 service opens its journal |
 | `BRIDGE_RETURN_SUBMIT_CMD`, `BRIDGE_RETURN_EVENTS_CMD`, `BRIDGE_RETURN_SIMULATE_CMD`, `BRIDGE_RETURN_CONFIRM_CMD`, `BRIDGE_RETURN_RECEIPT_CMD` | the Node relayer | settlement, event scan, pre-simulation (lock refs, transfers), release-confirmation and settlement-lookup hooks; replaceable by any program with the same stdin/stdout contract (a replacement events command must name each batch's `txid`). The service refuses to start without a simulate command, and when a configured confirmation or receipt command cannot run |
 | `BRIDGE_RETURN_MAX_PENDING` | `1000` | most returns held unfinished; beyond it a new burn is refused with `queue_full` (HTTP 503, recoverable) |
 | `BRIDGE_RETURN_BIND` | `0.0.0.0:8787` | listen address |
@@ -391,11 +392,13 @@ For a fresh EVM protocol 5 deployment, follow these steps.
    opening bridge-in. Keep the new manifest separate from older records.
 3. Allow-list the current validator set in the vault. Configure the EVM watcher
    with the vault and its deployment block. Start the service with an explicit
-   `BRIDGE_DEPLOYMENT_CONFIG` and a fresh `BRIDGE_RETURN_STATE_DIR`. It checks
-   the state marker before journal replay. The watcher reads `VKEY`,
-   `CONFIG_HASH` and `spentRoot` from the vault at the log cutoff. Before serving
-   live requests, the service compares the observed program key with the key
-   derived from its guest ELF.
+   `BRIDGE_DEPLOYMENT_CONFIG` and a fresh `BRIDGE_RETURN_STATE_DIR`. Before journal
+   replay, it checks the state marker and checks `VKEY` and `CONFIG_HASH` at the
+   confirmed cutoff using `BRIDGE_RETURN_VAULT_CMD`. The standard launchers use
+   `relayer-eth.js identity`. Proving snapshots check those same fields and compare
+   the replayed root with the vault's `spentRoot` at the log cutoff. If historical
+   logs are unavailable, startup can still reconcile recorded transactions from
+   their receipts.
 4. Stop bridge-in against the old vault. **Return every outstanding token
    through the old vault under the old program first**: the new vault knows
    nothing about the old locks. Value left in the old vault when it is

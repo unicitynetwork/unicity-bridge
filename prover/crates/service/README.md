@@ -118,6 +118,7 @@ cargo run -p bridge-return-service --release
 | `BRIDGE_RETURN_FEE_WINDOW_SECS` | `86400` | Time the service wants between accepting a burn and the burn's fee deadline. |
 | `BRIDGE_RETURN_SUBMIT_CMD` | — | S4 submitter command (see below). Unset = `none`. |
 | `BRIDGE_RETURN_EVENTS_CMD` | — | Chain log command (`relayer-eth.js events` or `relayer.js events`). Unset assumes a pristine vault. A replacement must name each batch's `txid`: a release the log names no transaction for is never confirmed. |
+| `BRIDGE_RETURN_VAULT_CMD` | — | Startup identity command (`relayer-eth.js identity`, set by the standard EVM launchers). Required in `sp1_groth16` mode. Reads `VKEY` and `CONFIG_HASH` at the confirmed cutoff and prints `{"vkey":"0x…","config_hash":"0x…"}` on stdout. |
 | `BRIDGE_RETURN_SIMULATE_CMD` | — | Settlement pre-simulation command: lock-ref and transfer checks (see below). **Required.** |
 | `BRIDGE_RETURN_CONFIRM_CMD` | — | Confirms, on a second source, a release the chain log shows but the service holds no receipt for (`relayer-eth.js confirm --stdin`, which reads `ETH_CONFIRM_RPC_URL`). Unset or empty, such a return stays `submitted` and is not checked again (see below). The image sets it unless it is set, even to an empty value. |
 | `BRIDGE_RETURN_RECEIPT_CMD` | — | Looks up a settlement the relayer signed without seeing it settle (`relayer-eth.js receipt --stdin`, through `ETH_RPC_URL`). Unset or empty, only the chain log decides such a settlement (see below). |

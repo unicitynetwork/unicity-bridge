@@ -17,6 +17,9 @@
 //!    spent_root_new, txid }], "spent_root": <live vault spentRoot> }` — exactly what
 //!    `relayer.js events` emits.
 //!
+//! `BRIDGE_RETURN_VAULT_CMD` reads only the confirmed vault's config hash and
+//! program key at startup, so a historical log outage does not block recovery.
+//!
 //! A second command, `BRIDGE_RETURN_CONFIRM_CMD`, confirms releases the service holds no
 //! receipt for against a source other than the one the log came from (see
 //! [`ChainEvents::confirm_releases`]). A third, `BRIDGE_RETURN_RECEIPT_CMD`, reads a
@@ -35,6 +38,7 @@ use crate::submitter::run_with_stdin;
 #[derive(Clone)]
 pub struct ChainEvents {
     backend: Backend,
+    vault: Option<String>,
     confirm: Option<String>,
     receipt: Option<String>,
     timeout: Duration,
@@ -138,7 +142,7 @@ enum Backend {
 
 impl ChainEvents {
     /// Build from `BRIDGE_RETURN_EVENTS_CMD` (a shell command; empty/unset = `none`),
-    /// `BRIDGE_RETURN_CONFIRM_CMD` and `BRIDGE_RETURN_RECEIPT_CMD`.
+    /// `BRIDGE_RETURN_VAULT_CMD`, `BRIDGE_RETURN_CONFIRM_CMD` and `BRIDGE_RETURN_RECEIPT_CMD`.
     pub fn from_env() -> Self {
         let command = |key: &str| std::env::var(key).ok().filter(|cmd| !cmd.trim().is_empty());
         let backend = match command("BRIDGE_RETURN_EVENTS_CMD") {
@@ -147,6 +151,7 @@ impl ChainEvents {
         };
         Self {
             backend,
+            vault: command("BRIDGE_RETURN_VAULT_CMD"),
             confirm: command("BRIDGE_RETURN_CONFIRM_CMD"),
             receipt: command("BRIDGE_RETURN_RECEIPT_CMD"),
             timeout: Duration::from_secs(600),
@@ -159,6 +164,7 @@ impl ChainEvents {
     pub fn none() -> Self {
         Self {
             backend: Backend::None,
+            vault: None,
             confirm: None,
             receipt: None,
             timeout: Duration::from_secs(600),
@@ -186,7 +192,12 @@ impl ChainEvents {
 
     /// Check the live vault's deployment and program identity before startup.
     pub async fn check_vault(&self) -> Result<(), ChainSyncError> {
-        self.fetch_log().await.map(|_| ())
+        let cmd = self.vault.as_deref().ok_or(ChainSyncError::NoVaultSource)?;
+        let metadata = read_command_json(cmd, self.timeout).await?;
+        self.check_identity(
+            metadata["config_hash"].as_str().and_then(crate::store::parse_hex32),
+            metadata["vkey"].as_str().and_then(crate::store::parse_hex32),
+        )
     }
 
     /// Whether a live watcher is configured — `false` means the vault is assumed
@@ -349,19 +360,29 @@ impl ChainEvents {
             // yields `spent_root = 0` with no on-chain assertion.
             Backend::None => Ok(SettledLog::default()),
             Backend::Command(cmd) => {
-                let log = run_events_command(cmd, self.timeout).await?;
-                if self.expected_config_hash.is_some() && self.expected_config_hash != log.config_hash {
-                    return Err(ChainSyncError::Decode("events command config_hash does not match the pinned vault".into()));
+                let json = read_command_json(cmd, self.timeout).await?;
+                let log = parse_settled_log(&json).map_err(|e| ChainSyncError::Decode(e.to_string()))?;
+                if log.on_chain_spent_root.is_none() {
+                    return Err(ChainSyncError::Decode("events command must report spent_root at the log cutoff".into()));
                 }
-                if self.expected_vkey.is_some() && self.expected_vkey != log.vkey {
-                    return Err(ChainSyncError::Decode(
-                        "events command VKEY does not match the running guest".into(),
-                    ));
-                }
+                self.check_identity(log.config_hash, log.vkey)?;
                 Ok(log)
             }
-
         }
+    }
+
+    fn check_identity(
+        &self,
+        config_hash: Option<[u8; 32]>,
+        vkey: Option<[u8; 32]>,
+    ) -> Result<(), ChainSyncError> {
+        if self.expected_config_hash.is_some() && self.expected_config_hash != config_hash {
+            return Err(ChainSyncError::Decode("config_hash does not match the pinned vault".into()));
+        }
+        if self.expected_vkey.is_some() && self.expected_vkey != vkey {
+            return Err(ChainSyncError::Decode("VKEY does not match the running guest".into()));
+        }
+        Ok(())
     }
 }
 
@@ -372,7 +393,7 @@ pub fn rebuild_accumulator(
     bridge_return_host::s2::rebuild(batches)
 }
 
-async fn run_events_command(cmd: &str, timeout: Duration) -> Result<SettledLog, ChainSyncError> {
+async fn read_command_json(cmd: &str, timeout: Duration) -> Result<serde_json::Value, ChainSyncError> {
     use std::process::Stdio;
 
     let child = tokio::process::Command::new("sh")
@@ -387,7 +408,7 @@ async fn run_events_command(cmd: &str, timeout: Duration) -> Result<SettledLog, 
         .await
         .map_err(|_| {
             ChainSyncError::Spawn(format!(
-                "events command timed out after {}s",
+                "chain command timed out after {}s",
                 timeout.as_secs()
             ))
         })?
@@ -401,17 +422,12 @@ async fn run_events_command(cmd: &str, timeout: Duration) -> Result<SettledLog, 
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let json: serde_json::Value = serde_json::from_str(stdout.trim()).map_err(|e| {
+    serde_json::from_str(stdout.trim()).map_err(|e| {
         ChainSyncError::Decode(format!(
-            "events command stdout is not valid JSON ({e}); got: {}",
+            "chain command stdout is not valid JSON ({e}); got: {}",
             snippet(stdout.trim()),
         ))
-    })?;
-    let log = parse_settled_log(&json).map_err(|e| ChainSyncError::Decode(e.to_string()))?;
-    if log.on_chain_spent_root.is_none() {
-        return Err(ChainSyncError::Decode("events command must report spent_root at the log cutoff".into()));
-    }
-    Ok(log)
+    })
 }
 
 fn snippet(s: &str) -> String {
@@ -424,14 +440,16 @@ fn snippet(s: &str) -> String {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ChainSyncError {
-    #[error("spawn events command failed: {0}")]
+    #[error("spawn chain command failed: {0}")]
     Spawn(String),
-    #[error("events command exited {status}: {stderr}")]
+    #[error("chain command exited {status}: {stderr}")]
     CommandFailed { status: String, stderr: String },
-    #[error("events log decode failed: {0}")]
+    #[error("chain response decode failed: {0}")]
     Decode(String),
     #[error("{0}")]
     Rebuild(String),
+    #[error("no vault identity source is configured (BRIDGE_RETURN_VAULT_CMD)")]
+    NoVaultSource,
     #[error("no confirmation source is configured (BRIDGE_RETURN_CONFIRM_CMD)")]
     NoConfirmationSource,
     #[error("no receipt command is configured (BRIDGE_RETURN_RECEIPT_CMD)")]
@@ -457,12 +475,7 @@ mod tests {
     fn events(cmd: &str) -> ChainEvents {
         ChainEvents {
             backend: Backend::Command(cmd.to_string()),
-            confirm: None,
-            receipt: None,
-            timeout: Duration::from_secs(5),
-            expected_config_hash: None,
-            expected_vkey: None,
-            rebuild: rebuild_verified,
+            ..ChainEvents::none().with_timeout(Duration::from_secs(5))
         }
     }
 
@@ -487,22 +500,28 @@ mod tests {
     async fn empty_vault_with_the_previous_guest_key_is_refused_before_proving() {
         let v5 = include_str!("../../../guest-elf/bridge-return-sp1-guest.vkey").trim();
         let grouped_v4 = "0x00cd216b3826016ad56cb35032fdf4e4e4e104f8c293992974f5e6382426a293";
-        let command = |vkey: Option<&str>| {
-            let answer = serde_json::json!({
-                "batches": [], "spent_root": "00".repeat(32),
+        let chain = |vkey: Option<&str>| {
+            let metadata = serde_json::json!({
                 "config_hash": "01".repeat(32), "vkey": vkey,
             });
-            format!("echo '{answer}'")
+            let mut log = metadata.clone();
+            log["batches"] = serde_json::json!([]);
+            log["spent_root"] = serde_json::json!("00".repeat(32));
+            let mut chain = events(&format!("echo '{log}'"));
+            chain.vault = Some(format!("echo '{metadata}'"));
+            chain.with_deployment_config([1; 32]).with_program_vkey(v5).unwrap()
         };
         for vkey in [Some(grouped_v4), None] {
-            let chain = events(&command(vkey)).with_deployment_config([1; 32]).with_program_vkey(v5).unwrap();
+            let chain = chain(vkey);
             let start = chain.check_vault().await.unwrap_err();
             assert!(start.to_string().contains("VKEY does not match the running guest"));
             assert!(chain.synced_accumulator(Vec::new()).await.is_err());
         }
-        let chain = events(&command(Some(v5))).with_deployment_config([1; 32]).with_program_vkey(v5).unwrap();
-        assert!(chain.check_vault().await.is_ok());
-        assert_eq!(chain.synced_accumulator(Vec::new()).await.unwrap().spent_root, [0; 32]);
+        let current = chain(Some(v5));
+        assert!(current.check_vault().await.is_ok());
+        assert_eq!(current.synced_accumulator(Vec::new()).await.unwrap().spent_root, [0; 32]);
+        let err = current.with_deployment_config([2; 32]).check_vault().await.unwrap_err();
+        assert!(err.to_string().contains("config_hash does not match the pinned vault"));
     }
 
     #[tokio::test]

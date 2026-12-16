@@ -1054,6 +1054,117 @@ async fn a_restart_during_the_wait_looks_the_settlement_up_instead_of_sending_an
     assert_eq!(h.prover.calls(), 0);
 }
 
+#[tokio::test]
+async fn restart_reconciles_a_receipt_when_historical_logs_are_unavailable() {
+    use bridge_return_service::domain::event::Event;
+    use std::{fs, process::Stdio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let cfg = support::config();
+    let config_hash = bridge_return_core::config_hash(&cfg);
+    let retry = RetryPolicy::default();
+    let now = Clock::default().now_ms();
+    let store = ReturnStore::open_for_deployment(&state, config_hash, retry, now).unwrap();
+    let chain = FakeChainLog::new();
+    chain.transaction("0xfeed", SettlementState::Pending);
+    let h = Harness::start(
+        store,
+        &config(0, retry),
+        ScriptedProver::instant(),
+        broadcasting("0xfeed"),
+        chain,
+    );
+    h.accept("a", 11, 0x61);
+    h.submitted("a").await;
+    let batch_id = h.batch_of("a").id;
+    h.stop().await;
+
+    let manifest = dir.path().join("manifest.json");
+    fs::write(
+        &manifest,
+        serde_json::json!({
+            "source_chain_id": cfg.source_chain_id,
+            "vault": format!("0x{}", hex::encode(cfg.vault)),
+            "asset": format!("0x{}", hex::encode(cfg.asset)),
+            "token_type": hex(&cfg.token_type),
+            "coin_id": hex(&cfg.coin_id),
+            "reason_tag": cfg.reason_tag,
+            "lock_domain": hex(&cfg.lock_domain),
+            "nullifier_domain": hex(&cfg.nullifier_domain),
+            "config_hash": hex(&config_hash),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let vkey = include_str!("../../../guest-elf/bridge-return-sp1-guest.vkey").trim();
+    let metadata = serde_json::json!({ "config_hash": hex(&config_hash), "vkey": vkey });
+    let trust_base = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../bft-trustbase.testnet2.json"
+    );
+    let elf = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../guest-elf/bridge-return-sp1-guest"
+    );
+    let log = dir.path().join("startup.log");
+    let output = fs::File::create(&log).unwrap();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_bridge-return-service"))
+        .env_clear()
+        .current_dir(dir.path())
+        .env("BRIDGE_DEPLOYMENT_CONFIG", manifest)
+        .env("TRUST_BASE_PATH", trust_base)
+        .env("BRIDGE_RETURN_STATE_DIR", &state)
+        .env("BRIDGE_RETURN_BIND", "127.0.0.1:0")
+        .env("BRIDGE_RETURN_PROVE_MODE", "sp1_groth16")
+        .env("RUST_LOG", "bridge_return_service=info")
+        .env("SP1_GUEST_ELF", elf)
+        .env("BRIDGE_RETURN_VKEY_CMD", format!(r#"echo '{{"vkey":"{vkey}"}}'; :"#))
+        .env("BRIDGE_RETURN_VAULT_CMD", format!("echo '{metadata}'"))
+        .env("BRIDGE_RETURN_EVENTS_CMD", "echo queried > history; echo 'eth_getLogs unavailable' >&2; exit 1")
+        .env("BRIDGE_RETURN_RECEIPT_CMD", r#"
+            case "$(cat)" in
+              '{"txids":[]}') echo '{"settlements":[]}' ;;
+              '{"txids":["0xfeed"]}') echo '{"settlements":[{"txid":"0xfeed","state":"confirmed","confirmations":12}]}' ;;
+              *) exit 1 ;;
+            esac"#)
+        .env("BRIDGE_RETURN_SIMULATE_CMD", "exit 1")
+        .env("BRIDGE_RETURN_PROVE_CMD", "echo proved > reproved; exit 1")
+        .env("BRIDGE_RETURN_SUBMIT_CMD", "echo submitted > duplicate; exit 1")
+        .stdout(Stdio::from(output.try_clone().unwrap()))
+        .stderr(Stdio::from(output))
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let journal = state.join("journal.jsonl");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let status = child.try_wait().unwrap();
+            let startup = fs::read_to_string(&log).unwrap();
+            assert!(status.is_none(), "service exited {status:?}: {startup}");
+            let settled = fs::read_to_string(&journal).unwrap().lines().any(|line| {
+                matches!(serde_json::from_str::<Event>(line),
+                    Ok(Event::BatchSettled { id, txid, .. }) if id == batch_id && txid.as_deref() == Some("0xfeed"))
+            });
+            if settled && startup.contains("bridge-return-service listening") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the service did not start and settle the journaled batch: {}", fs::read_to_string(&log).unwrap()));
+    child.kill().await.unwrap();
+    assert!(!dir.path().join("history").exists());
+    assert!(!dir.path().join("reproved").exists());
+    assert!(!dir.path().join("duplicate").exists());
+    let restored = ReturnStore::open_for_deployment(&state, config_hash, retry, now).unwrap();
+    let record = restored.get("a").unwrap();
+    assert_eq!(record.status, ReturnStatus::Settled);
+    assert_eq!(record.settle_txid.as_deref(), Some("0xfeed"));
+    assert_eq!(record.attempts, 0);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_drain_does_not_wait_on_a_broadcast_settlement_and_the_next_start_looks_it_up() {
     let dir = tempfile::tempdir().unwrap();

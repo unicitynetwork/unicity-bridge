@@ -89,11 +89,29 @@ async function retried(what, read, { retries, delayMs } = RPC_RETRY) {
   }
 }
 
-async function settledLog(vault, fromBlock, confirmations = 1, retry = RPC_RETRY) {
+async function confirmedCutoff(vault, fromBlock, confirmations, retry) {
   const provider = vault.runner.provider ?? vault.runner;
   const head = await retried("block number", () => provider.getBlockNumber(), retry);
   const final = head - (confirmations - 1);
   if (final < fromBlock) throw new Error("confirmed log cutoff is before the vault deployment block");
+  return final;
+}
+
+async function identityAt(vault, blockTag, retry) {
+  const [configHash, vkey] = await Promise.all([
+    retried("CONFIG_HASH", () => vault.CONFIG_HASH({ blockTag }), retry),
+    retried("VKEY", () => vault.VKEY({ blockTag }), retry),
+  ]);
+  return { config_hash: hex32(configHash), vkey: hex32(vkey) };
+}
+
+async function vaultIdentity(vault, fromBlock, confirmations = 1, retry = RPC_RETRY) {
+  const final = await confirmedCutoff(vault, fromBlock, confirmations, retry);
+  return identityAt(vault, final, retry);
+}
+
+async function settledLog(vault, fromBlock, confirmations = 1, retry = RPC_RETRY) {
+  const final = await confirmedCutoff(vault, fromBlock, confirmations, retry);
   const events = [];
   for (let start = fromBlock; start <= final; start += LOG_WINDOW) {
     const end = Math.min(start + LOG_WINDOW - 1, final);
@@ -103,12 +121,11 @@ async function settledLog(vault, fromBlock, confirmations = 1, retry = RPC_RETRY
     }
   }
   const grouped = groupBatches(events, { strict: true });
-  const [root, configHash, vkey] = await Promise.all([
+  const [root, identity] = await Promise.all([
     retried("spentRoot", () => vault.spentRoot({ blockTag: final }), retry),
-    retried("CONFIG_HASH", () => vault.CONFIG_HASH({ blockTag: final }), retry),
-    retried("VKEY", () => vault.VKEY({ blockTag: final }), retry),
+    identityAt(vault, final, retry),
   ]);
-  return { batches: grouped.batches, spent_root: hex32(root), config_hash: hex32(configHash), vkey: hex32(vkey) };
+  return { batches: grouped.batches, spent_root: hex32(root), ...identity };
 }
 
 function normalizeLog(log) {
@@ -368,7 +385,9 @@ async function main() {
   const ctx = context();
   const { rpc, vault, fromBlock, settleConfirmations } = ctx;
   const address = await vault.getAddress();
-  if (cmd === "events") {
+  if (cmd === "identity") {
+    process.stdout.write(JSON.stringify(await vaultIdentity(vault, fromBlock, settleConfirmations)));
+  } else if (cmd === "events") {
     const log = await settledLog(vault, fromBlock, settleConfirmations);
     console.error(`relayer-eth events: vault ${address} on ${rpc} -> ${log.batches.length} settled batch(es), spentRoot ${log.spent_root}`);
     process.stdout.write(JSON.stringify(log));
@@ -413,12 +432,13 @@ async function main() {
     console.error(`relayer-eth receipt: ${out.settlements.map((s) => `${s.txid} ${s.state}`).join(", ") || "nothing asked"}`);
     process.stdout.write(JSON.stringify(out));
   } else {
-    console.error("usage: relayer-eth.js events | scan | settle --stdin | simulate --stdin | confirm --stdin | receipt --stdin");
+    console.error("usage: relayer-eth.js identity | events | scan | settle --stdin | simulate --stdin | confirm --stdin | receipt --stdin");
     process.exit(2);
   }
 }
 
 module.exports = {
+  vaultIdentity,
   settledLog,
   settle,
   simulate,

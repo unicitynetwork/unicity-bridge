@@ -54,7 +54,7 @@ async fn main() {
                 std::process::exit(2);
             });
             if let Err(err) = chain_events.check_vault().await {
-                eprintln!("refusing to start: {err}");
+                eprintln!("refusing to start: vault identity check failed: {err}");
                 std::process::exit(2);
             }
             tracing::info!(%vkey, "the guest ELF matches the live vault's program key");

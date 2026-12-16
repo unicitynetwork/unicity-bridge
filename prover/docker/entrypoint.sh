@@ -50,6 +50,7 @@ export BRIDGE_RETURN_VKEY_CMD="${BRIDGE_RETURN_VKEY_CMD:-$BRIDGE_HOST_BIN sp1-vk
 : "${BRIDGE_RELAYER:=relayer-eth.js}"
 : "${BRIDGE_RETURN_SUBMIT_CMD:=node /app/contracts/tron/scripts/${BRIDGE_RELAYER} settle --stdin}"
 : "${BRIDGE_RETURN_EVENTS_CMD:=node /app/contracts/tron/scripts/${BRIDGE_RELAYER} events}"
+: "${BRIDGE_RETURN_VAULT_CMD:=node /app/contracts/tron/scripts/${BRIDGE_RELAYER} identity}"
 # The lock-ref check before proving: the service refuses to start without it.
 : "${BRIDGE_RETURN_SIMULATE_CMD:=node /app/contracts/tron/scripts/${BRIDGE_RELAYER} simulate --stdin}"
 # Confirms, through ETH_CONFIRM_RPC_URL / TRON_CONFIRM_RPC_URL, a release the service holds
@@ -59,7 +60,7 @@ export BRIDGE_RETURN_VKEY_CMD="${BRIDGE_RETURN_VKEY_CMD:-$BRIDGE_HOST_BIN sp1-vk
 # Looks up a settlement the relayer signed without seeing it settle, so the service waits on
 # that transaction and fails the batch only once it is known not to land.
 : "${BRIDGE_RETURN_RECEIPT_CMD=node /app/contracts/tron/scripts/${BRIDGE_RELAYER} receipt --stdin}"
-export BRIDGE_RETURN_SUBMIT_CMD BRIDGE_RETURN_EVENTS_CMD BRIDGE_RETURN_SIMULATE_CMD BRIDGE_RETURN_CONFIRM_CMD BRIDGE_RETURN_RECEIPT_CMD
+export BRIDGE_RETURN_SUBMIT_CMD BRIDGE_RETURN_EVENTS_CMD BRIDGE_RETURN_VAULT_CMD BRIDGE_RETURN_SIMULATE_CMD BRIDGE_RETURN_CONFIRM_CMD BRIDGE_RETURN_RECEIPT_CMD
 mkdir -p "$BRIDGE_RETURN_PROOF_DIR" "$BRIDGE_RETURN_STATE_DIR"
 echo "bridge-return-service: mode=$BRIDGE_RETURN_PROVE_MODE elf=$SP1_GUEST_ELF vkey=$(cat /app/sp1/vkey.txt 2>/dev/null || echo unknown)"
 exec /app/bin/bridge-return-service "$@"

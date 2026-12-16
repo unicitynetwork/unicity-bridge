@@ -1,6 +1,6 @@
 const { expect } = require("chai");
 const hre = require("hardhat");
-const { settle, settledLog, simulate, confirmReleases, confirmationProvider, settlementStates } = require("../scripts/relayer-eth.js");
+const { settle, settledLog, vaultIdentity, simulate, confirmReleases, confirmationProvider, settlementStates } = require("../scripts/relayer-eth.js");
 
 const TRUST_BASE_HASH = "0x72a67260a9ce50ccbd88c889334042bda509115f85ec352a5e50d8bf90c358c0";
 const LOCK_DOMAIN = "0x158b847f78b3910a5f5f42820de61abba1bf5ae1fbb29dabfba09118f393f932";
@@ -296,6 +296,24 @@ describe("relayer-eth against the vault", () => {
     expect(log.config_hash).to.equal(ethers.id("vault deployment"));
     expect(log.vkey).to.equal(ethers.id("vault program key"));
     await expect(settledLog(vault, 11, 3)).to.be.rejectedWith("before the vault deployment block");
+  });
+
+  it("reads only confirmed vault identity when history is unavailable", async () => {
+    const calls = [];
+    const config_hash = ethers.id("vault deployment");
+    const vkey = ethers.id("vault program key");
+    const vault = {
+      runner: { getBlockNumber: async () => 12 },
+      filters: { BatchFulfilled: () => "batch" },
+      queryFilter: async () => { throw new Error("eth_getLogs unavailable"); },
+      spentRoot: async () => { throw new Error("startup only needs identity"); },
+      CONFIG_HASH: async ({ blockTag }) => { calls.push(["config", blockTag]); return config_hash; },
+      VKEY: async ({ blockTag }) => { calls.push(["key", blockTag]); return vkey; },
+    };
+    expect(await vaultIdentity(vault, 4, 3)).to.deep.equal({ config_hash, vkey });
+    expect(calls).to.deep.equal([["config", 10], ["key", 10]]);
+    await expect(vaultIdentity(vault, 11, 3)).to.be.rejectedWith("before the vault deployment block");
+    await expect(settledLog(vault, 4, 3)).to.be.rejectedWith("eth_getLogs unavailable");
   });
 
   it("refuses an extra release row and releases without a batch header", async () => {
