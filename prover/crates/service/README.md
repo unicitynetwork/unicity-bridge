@@ -82,10 +82,13 @@ and the `sp1-real-proving` notes). Prerequisites:
   queue — never run parallel proofs). Size it for one proof's peak plus the
   service: each proof is a child process and returns its memory when it ends.
 
+Run this from `prover/` with the deployment and relayer configured.
+
 ```bash
 SP1_PROVER=cpu SP1_CIRCUIT_MODE=release \
 SP1_GUEST_ELF=/path/to/bridge-return-sp1-guest \
 BRIDGE_RETURN_PROVE_MODE=sp1_groth16 \
+BRIDGE_RETURN_VAULT_CMD="${BRIDGE_RETURN_VAULT_CMD:-node ../contracts/tron/scripts/relayer-eth.js identity}" \
 cargo run -p bridge-return-service --release
 ```
 

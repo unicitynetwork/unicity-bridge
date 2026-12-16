@@ -16,7 +16,8 @@ export BRIDGE_RETURN_SUBMIT_CMD="PATH=\"$HOME/relayer-node/bin:\$PATH\" node $RO
 # vault's current spentRoot (else fulfillBatch reverts with "vault: stale root").
 export BRIDGE_RETURN_EVENTS_CMD="PATH=\"$HOME/relayer-node/bin:\$PATH\" node $ROOT/contracts/tron/scripts/$RELAYER events"
 # Check the deployment and guest key before replaying the service journal.
-export BRIDGE_RETURN_VAULT_CMD="PATH=\"$HOME/relayer-node/bin:\$PATH\" node $ROOT/contracts/tron/scripts/$RELAYER identity"
+: "${BRIDGE_RETURN_VAULT_CMD:=PATH=\"$HOME/relayer-node/bin:\$PATH\" node $ROOT/contracts/tron/scripts/$RELAYER identity}"
+export BRIDGE_RETURN_VAULT_CMD
 # Lock refs (and push payouts) are checked against the vault before proving;
 # the service refuses to start without this.
 export BRIDGE_RETURN_SIMULATE_CMD="PATH=\"$HOME/relayer-node/bin:\$PATH\" node $ROOT/contracts/tron/scripts/$RELAYER simulate --stdin"
