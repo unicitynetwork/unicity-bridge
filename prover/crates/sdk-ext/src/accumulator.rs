@@ -110,16 +110,6 @@ impl NullifierTree {
         Self::default()
     }
 
-    /// Load synthetic history without timing the repeated linear insertion check.
-    #[cfg(feature = "rsmt-bench")]
-    pub fn from_benchmark_history(mut keys: Vec<[u8; 32]>) -> core::result::Result<Self, Error> {
-        keys.sort_unstable();
-        if keys.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(Error::UnexpectedValue("duplicate accumulator key"));
-        }
-        Ok(Self { keys })
-    }
-
     pub fn root(&self) -> [u8; 32] {
         if self.keys.is_empty() {
             return EMPTY_TREE_ROOT;
@@ -332,4 +322,18 @@ fn sha256_raw(parts: &[&[u8]]) -> [u8; 32] {
 
 fn bit_at(data: &[u8], index: usize) -> bool {
     (data[index / 8] >> (index % 8)) & 1 == 1
+}
+
+// Keep benchmark helpers below the relation so existing panic source locations
+// stay at the same lines in the pinned guest ELF.
+#[cfg(feature = "rsmt-bench")]
+impl NullifierTree {
+    /// Load synthetic history without timing the repeated linear insertion check.
+    pub fn from_benchmark_history(mut keys: Vec<[u8; 32]>) -> core::result::Result<Self, Error> {
+        keys.sort_unstable();
+        if keys.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(Error::UnexpectedValue("duplicate accumulator key"));
+        }
+        Ok(Self { keys })
+    }
 }
