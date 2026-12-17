@@ -2,20 +2,20 @@
 
 For whoever runs the return path in production. How it works is in
 `docs/spec/ZK_BACK3.md` and the yellowpaper appendix; this is what to run,
-what to decide, what to watch, and what to do when it breaks. Everything here
-is taken from the code and the Nile deployment of 2026-09-21; where the
-testnet setup falls short of production, the gap is named.
+what to decide, what to watch, and what to do when it breaks. The deployment
+procedure covers protocol 5 on EVM. The Nile and earlier Sepolia observations
+refer to their original deployments.
 
 ## 1. What runs where
 
 | Piece | Runs | Holds | Trust |
 |---|---|---|---|
-| Vault (`UnicityBridgeVault`) | the source chain (Tron) | the locked asset, the lock digests, the nullifier accumulator root, the allow-listed validator sets | the contract code plus one admin key (§3) |
+| Vault (`UnicityBridgeVault`) | the EVM source chain | the locked asset, the lock digests, the nullifier accumulator root, the allow-listed validator sets | the contract code plus one admin key (§3) |
 | Wallet (Sphere with the bridge module and the asset plugin) | the user's browser | the recovery records for deposits and burns, including the burned blobs (§6) | the user |
 | Return service (`bridge-return-service`) | a container you operate | the journal of accepted burns, batches and proofs on the `return-data` volume | none: it can only sequence and prove |
 | Unicity aggregator and validators | the Unicity network | certificates for every token transition | the validator set the vault allow-lists |
 
-Outside dependencies at run time: a Tron node (TronGrid by default) for locks,
+Outside dependencies at run time: an EVM RPC for locks, logs,
 receipts and settlement; the Unicity gateway for certificates; Succinct's
 public artifact bucket, once, for the Groth16 proving key (§5).
 
@@ -42,25 +42,22 @@ prover is untrusted: anyone may run one, and a wrong proof fails on chain.
   `docker-compose.yml` sets `shm_size` to 8 GB (`BRIDGE_RETURN_SHM_SIZE`); give
   a container started some other way at least 2 GB. Its pages count against
   the container's memory, so it is a ceiling, not a reservation.
-- **Network.** Outbound HTTPS to the Tron node, the Unicity gateway and the
+- **Network.** Outbound HTTPS to the EVM RPC, the Unicity gateway and the
   artifact bucket. Inbound HTTPS from wallets on the service port (8787 in the
   container). The service speaks plain HTTP; put TLS in front of it.
 - **Settlement account.** A source-chain account with enough native currency
   for gas. One settlement costs about 287,000 energy on Tron (verify plus
   transfer); price it with `docs/dev-plan/05-cost-analysis.md`.
-- **The wallet.** Sphere posts each deployment's burns to the service its own
-  deployment config names, and offers an asset for bridging in only when none is
-  set. For Sepolia USDC (`https://bridge-usdce.testnet.unicity.network`):
+- **The wallet.** Sphere posts each deployment's burns to the service named in
+  its deployment config. Update the wallet to use the verified protocol 5 vault
+  and its return service before opening bridge-in. For its Sepolia USDC setup:
   - Sphere's containers read `BRIDGE_RETURN_SERVICE_URL_SEPOLIA_USDC` from the
     task definition (unicity-sphere/sphere-infra, `aws/sphere-site/`);
   - Pages previews and local builds read
     `VITE_BRIDGE_RETURN_SERVICE_URL_SEPOLIA_USDC`;
   - the container adds the service's origin to its CSP `connect-src`.
 
-  Set it only once the settlement account is funded. Tron Nile USDT has no
-  deployed service; a local build names one with
-  `VITE_BRIDGE_RETURN_SERVICE_URL_NILE_USDT`. A new deployment's service needs a
-  Sphere change for its variable.
+  Set the service URL once the settlement account is funded.
 
 ## 3. Keys
 
@@ -82,61 +79,65 @@ Users' deposit keys are their own; the bridge never holds them.
 
 ## 4. Configuration
 
-The single tracked record of a deployment is `deployments/<net>/<asset>.json`
-(the current one is `deployments/nile/nile-usdt-v2.json`). Three
-implementations read the same values and a test in the prover
-(`crates/host/tests/nile_config.rs`) checks the file against the hash the
-contract committed on chain. If they ever disagree, nothing settles.
+Record each protocol 5 EVM deployment in its own manifest under
+`deployments/` and use the same vault and config across the wallet, service
+and chain. Follow the [deployment and release checks](#9-procedures) before
+enabling bridge-in. The checked-in Nile and earlier Sepolia manifests
+describe their historical vaults.
 
 | Value | Wallet | Service | Vault |
 |---|---|---|---|
-| config hash | manifest, checked at load | deployment file | `CONFIG_HASH`, immutable |
-| verifying key | manifest, display only | the guest ELF in the image | `VKEY`, immutable |
+| config hash | manifest, checked at load | derived from the manifest and checked against the live vault in Groth16 mode | `CONFIG_HASH`, immutable |
+| verifying key | manifest | derived from `SP1_GUEST_ELF` and checked against the live vault and any manifest key in Groth16 mode | `VKEY`, immutable |
 | validator-set hash | from the SDK's trust base | `TRUST_BASE_PATH`, hashed at start | `trustBaseAllowed[hash]`, admin-set |
-| vault address | manifest | deployment file, `TRON_VAULT` for settlement | itself |
+| vault address | manifest | deployment file, `ETH_VAULT` for the EVM relayer | itself |
 
 Service environment (defaults from `prover/docker/entrypoint.sh`):
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `BRIDGE_RETURN_PROVE_MODE` | `precheck_only` | `sp1_groth16` for real proofs |
-| `BRIDGE_DEPLOYMENT_CONFIG` | `/app/deployments/nile/nile-usdt-v2.json` | the frozen deployment |
+| `BRIDGE_DEPLOYMENT_CONFIG` | required by the entrypoint | the protocol 5 manifest. Compose sets it under `/app/deployments/` from `BRIDGE_DEPLOYMENT`, which must name your fresh deployment. |
 | `TRUST_BASE_PATH` | `/app/bft-trustbase.testnet2.json` | validator set the burns must verify under |
 | `UNICITY_GATEWAY`, `UNICITY_API_KEY` | testnet2 gateway, none | certificate source |
 | `BRIDGE_JUSTIFICATION_TAG` | `1330002` | the mint-reason tag of the bridged asset |
 | `BRIDGE_RETURN_STATE_DIR` | `/data/state` | the journal, on the `return-data` volume |
 | `BRIDGE_RETURN_MAX_BATCH_SIZE`, `BRIDGE_RETURN_MAX_BATCH_BYTES` | `8`, `8388608` | most burns, and most summed input bytes, in one proof |
 | `BRIDGE_RETURN_IDLE_WAIT_SECS` | `0` | collection window before the first proof when the service is idle |
-| `BRIDGE_RETURN_COMMAND_TIMEOUT_SECS` | `600` | a relayer command (settle, simulate, events, confirm, receipt) that runs longer is killed and counts as a failed attempt. The relayers' `settle` stops waiting for the receipt 30 s before it and reports the transaction as unconfirmed, and the service then waits on that transaction (§5) |
+| `BRIDGE_RETURN_COMMAND_TIMEOUT_SECS` | `600` | service timeout for the relayer commands. An identity timeout fails Groth16 startup. An events timeout is retried during batch sync. The EVM relayer's `settle` stops waiting for the receipt 30 s before the timeout and reports the transaction as unconfirmed (§5). |
 | `BRIDGE_RETURN_VKEY_CMD` | `bridge-return-host sp1-vkey` (the image sets its full path) | the command that prints the guest's verifying key at start, in a child process like the proofs, so the service itself loads no SP1 code |
 | `BRIDGE_RETURN_PROVE_CMD`, `BRIDGE_RETURN_PROVE_TIMEOUT_SECS` | `bridge-return-host sp1-groth16-files` (the image sets its full path), `7200` | the command that proves one batch in a child process, given the ELF, wire, proof and info paths; a proof that runs longer is killed and counts as a failed attempt, so set the limit well above the slowest proof the host makes (a full batch on a slow host can pass two hours), or `0` for no limit. The child leads its own process group: a timeout, a failed attempt and an abandoned proof (§5, Stopping) kill all of it, so a restart never proves next to an orphan. Before each proof, and after a failed one, the service removes the SP1 files in `/dev/shm` that no process has open or mapped, which a killed prover leaves behind; when it cannot inspect a live process that could hold one (a process of its own user that is not dumpable, such as an `sshd` session on a shared host, never inside the container), it removes nothing and logs why. `bridge-return-host` exits with status 70 when SP1 fails a task the proof needs, instead of waiting for the timeout: SP1 logs the failure but never reports it to the caller |
 | `BRIDGE_RETURN_DRAIN_TIMEOUT_SECS` | `0` (`2640` in `docker-compose.yml`) | the most a drain waits for the batch in flight before it abandons the proof (§5, Stopping); `0` waits however long the batch takes. Keep it below the container's stop grace period, so the service abandons the proof itself, which costs no attempt, before Docker kills it, which costs one |
 | `BRIDGE_RETURN_RETRY_BASE_SECS`, `BRIDGE_RETURN_MAX_ATTEMPTS`, `BRIDGE_RETURN_MAX_REBASES` | `60`, `5`, `3` | retry backoff, attempts before a return is parked, rebases before a batch fails |
 | `BRIDGE_RETURN_FEE_AMOUNT`, `BRIDGE_RETURN_FEE_FLOOR`, `BRIDGE_RETURN_FEE_RECIPIENT`, `BRIDGE_RETURN_FEE_WINDOW_SECS` | `0`, the amount, none, `86400` | the fee quoted to wallets, in the asset's smallest unit; the least a burn must pay to be accepted; the source-chain account that receives it; the time the service wants between accepting a burn and the burn's fee deadline |
-| `SP1_GUEST_ELF` | `/app/sp1/bridge-return-sp1-guest` | the program whose key the vault holds; checked against the deployment's `vkey` at start |
+| `SP1_GUEST_ELF` | `/app/sp1/bridge-return-sp1-guest` | the program whose derived key is checked at Groth16 startup |
 | `BRIDGE_RETURN_PROOF_DIR` | `/data/proofs` | proof bundles |
-| `TRON_SK`, `TRON_VAULT`, `TRON_RPC_URL` | none, none, Nile | settlement and chain sync, through the relayer |
-| `ETH_CONFIRM_RPC_URL`, `TRON_CONFIRM_RPC_URL` | none | a second RPC, independent of `ETH_RPC_URL`/`TRON_RPC_URL`, through which the relayer confirms a release the service did not see settle (§5). The image's entrypoint sets `BRIDGE_RETURN_CONFIRM_CMD`, so without this the service refuses to start; set `BRIDGE_RETURN_CONFIRM_CMD` empty to run without a second RPC, in which case such returns stay `submitted` |
-| `BRIDGE_RETURN_VAULT_CMD` | `relayer-eth.js identity` for standard EVM launches | reads the current vault's `VKEY` and `CONFIG_HASH` at the confirmed cutoff before a Groth16 service opens its journal |
-| `BRIDGE_RETURN_SUBMIT_CMD`, `BRIDGE_RETURN_EVENTS_CMD`, `BRIDGE_RETURN_SIMULATE_CMD`, `BRIDGE_RETURN_CONFIRM_CMD`, `BRIDGE_RETURN_RECEIPT_CMD` | the Node relayer | settlement, event scan, pre-simulation (lock refs, transfers), release-confirmation and settlement-lookup hooks; replaceable by any program with the same stdin/stdout contract (a replacement events command must name each batch's `txid`). The service refuses to start without a simulate command, and when a configured confirmation or receipt command cannot run |
+| `ETH_SK`, `ETH_VAULT`, `ETH_RPC_URL` | none, none, Sepolia public RPC | settlement signer, deployed vault address and primary RPC |
+| `ETH_VAULT_DEPLOY_BLOCK`, `ETH_SETTLE_CONFIRMATIONS` | `0`, `12` | set the first to the actual deployment block. The second determines the confirmation cutoff. |
+| `ETH_CONFIRM_RPC_URL` | none | independent second RPC for releases the service did not see settle. The standard image configures `BRIDGE_RETURN_CONFIRM_CMD`, which needs this endpoint at startup. |
+| `BRIDGE_RETURN_VAULT_CMD`, `BRIDGE_RETURN_EVENTS_CMD` | `relayer-eth.js identity`, `relayer-eth.js events` for standard EVM launches | required for Groth16. See the [watcher contract](../prover/crates/service/README.md#evm-watcher-contract). |
+| `BRIDGE_RETURN_SUBMIT_CMD`, `BRIDGE_RETURN_SIMULATE_CMD`, `BRIDGE_RETURN_CONFIRM_CMD`, `BRIDGE_RETURN_RECEIPT_CMD` | the Node relayer | settlement, pre-simulation, release confirmation and receipt lookup. Simulation is required in both modes. Startup probes configured confirmation and receipt commands with empty requests. |
 | `BRIDGE_RETURN_MAX_PENDING` | `1000` | most returns held unfinished; beyond it a new burn is refused with `queue_full` (HTTP 503, recoverable) |
 | `BRIDGE_RETURN_BIND` | `0.0.0.0:8787` | listen address |
-| `SP1_WORKER_NUM_*` | `1` | single-worker proving; the only setting that fits a 16 GB host (`docs/dev-plan/03-status.md`) |
+| `SP1_WORKER_NUM_*` | `1` | worker counts configured by the standard image. Size the host for the workload's measured peak. |
 
 ## 5. Running the service
 
-```
-docker compose up -d return-service        # from the repository root; reads .env
+From the repository root, configure the EVM vault and RPC settings in `.env`
+and set `BRIDGE_DEPLOYMENT` to the protocol 5 manifest path relative to
+`deployments/`. Set `BRIDGE_RETURN_PROVE_MODE` to the intended mode.
+
+```sh
+docker compose up -d return-service
 docker logs -f bridge-return-service
 curl localhost:8787/health
 ```
 
-Start in `precheck_only`. In that mode every burn is fully verified against
-the trust base and the deployment, queued and batched, and nothing is proven.
-Switch to `sp1_groth16` once the pipeline is confirmed, and empty
-`BRIDGE_RETURN_STATE_DIR` when you do: batches proven in precheck mode carry
-no proof and would otherwise sit at `proven` for good (the wallets re-post
-their burns on the resulting 404). The first proof
+Use `precheck_only` to verify and batch test burns without generating Groth16
+proofs. Use a separate state directory or volume when switching to
+`sp1_groth16`, since precheck batches can reach `proven` with an empty proof.
+The [service setup](../prover/crates/service/README.md#install--prerequisites)
+lists the settings for both modes. The first Groth16 proof
 downloads the Groth16 circuit and proving key, about 5.9 GB, into the
 `sp1-artifacts` volume; keep the volume across restarts or every restart pays
 the download. Never set `SP1_CIRCUIT_MODE=dev`: it selects a private artifact
@@ -166,27 +167,25 @@ when the service is idle; the default is none. Raise the batch size only after
 measuring the energy of the largest batch on the target chain
 (`docs/dev-plan/05-cost-analysis.md`).
 
-Before proving, the service rebuilds the vault's accumulator from the on-chain
-settlement events (`BRIDGE_RETURN_EVENTS_CMD`) and checks it against the live
-root. `/accumulator` reports `synced: true` when they agree. A proof built on a
-stale root is rejected by the vault with `vault: stale root`; the service then
-rebases and proves again (§8).
+Before proving, the service checks the event snapshot's vault identity and
+rebuilds the accumulator through that snapshot's confirmed cutoff. The rebuilt
+root must match the vault's root at the same block for `/accumulator` to report
+`synced: true` in a live deployment. A proof built on a stale root is rejected
+by the vault with `vault: stale root`, so the service rebases and proves again (§8).
 
-Settlement goes through `BRIDGE_RETURN_SUBMIT_CMD` with the bundle on stdin,
-and the chain log through `BRIDGE_RETURN_EVENTS_CMD`. Both default to the
-relayer of the deployment's chain family, chosen by `BRIDGE_RELAYER`:
-`relayer-eth.js` (Ethereum-family, ethers over `ETH_RPC_URL`, key `ETH_SK`,
-vault `ETH_VAULT` scanned from `ETH_VAULT_DEPLOY_BLOCK`) or `relayer.js`
-(Tron, TronWeb over `TRON_RPC_URL`). Both live in `contracts/tron/scripts`. The
-all-Rust submitter the plan calls for is not built; until it is, the container
-carries Node for this.
+The standard EVM launcher uses `contracts/tron/scripts/relayer-eth.js`.
+It reads vault identity at startup via `BRIDGE_RETURN_VAULT_CMD` and full
+snapshots via `BRIDGE_RETURN_EVENTS_CMD`. Settlement goes through
+`BRIDGE_RETURN_SUBMIT_CMD`, with the bundle on stdin. The relayer uses
+`ETH_RPC_URL`, `ETH_VAULT` and `ETH_VAULT_DEPLOY_BLOCK` for the scan and
+`ETH_SK` to sign settlements.
 
 The chain log comes from one RPC, so a release in it that the service did not
 submit itself (someone else submitted the public bundle first, or the relayer
 lost track of its own transaction) does not settle a return on its own say.
 `BRIDGE_RETURN_CONFIRM_CMD` checks the transaction the log names through
-`ETH_CONFIRM_RPC_URL` (`TRON_CONFIRM_RPC_URL`): it must have succeeded, be
-`ETH_SETTLE_CONFIRMATIONS` deep (on Tron, solidified), and carry the vault's
+`ETH_CONFIRM_RPC_URL`. It must have succeeded, reached
+`ETH_SETTLE_CONFIRMATIONS` and carried the vault's
 `Released` event for the nullifier. Only then is the return `settled`, with that
 transaction as its `settleTxid`. Until then it reads `submitted`, the service asks
 the second RPC again every 5 minutes at no attempt's cost, reading the log again
@@ -349,7 +348,8 @@ Worth alerting on:
 | Service refuses a burn with a config-hash mismatch | the token was minted against another vault (a v1 token after the v2 redeploy) | nothing to do here; only that vault's program can release it. The wallet does not offer such tokens for a burn; a blob that reaches the service anyway is refused as final |
 | Return `failed` with a non-recoverable message | the burn will never be accepted (wrong config, malformed reason) | the funds stay on Unicity as a burned token; investigate before telling the user |
 | Return `failed` with `fee_not_paid` or `fee_deadline_passed` | the burn pays less than the floor, names another account, or came in too late for its deadline | lower the floor (to `0` for a late burn), and the wallet's own resubmit is accepted; raise it again afterwards |
-| Return `failed` with `service_unavailable` and `accumulator not synced to chain` | the events command could not read the chain for about two minutes: the batch already read it again after 15, 30 and 60 seconds (`chain log unavailable` warnings in the log), and `relayer-eth.js events` repeats each failed read three times before it exits non-zero | the node or RPC endpoint is down or rate-limiting; fix or replace `ETH_RPC_URL`/`TRON_RPC_URL`. The retry reuses the proof as long as the vault root has not moved |
+| Groth16 startup exits with `vault identity check failed` | the identity command failed or returned a key or config hash that differs from the release settings | check the command, configured vault and confirmed cutoff. Confirm that the release's ELF and manifest match the vault |
+| Return `failed` with `service_unavailable` and `accumulator not synced to chain` | the events command failed on the initial read and after 15, 30 and 60 second retry delays. `relayer-eth.js events` also retries transient RPC errors within each invocation | inspect the error from `ETH_RPC_URL`. A later batch retry can reuse a finished proof while the vault root still matches |
 | Return `failed` with a recoverable message (`submission_failed`, `proving_failed`, `chain_rejected`) | settlement or proving hit a transient fault | the service retries on its own at `notBeforeMs` (doubling backoff; a settlement retry reuses the proof) and parks the return as final after `BRIDGE_RETURN_MAX_ATTEMPTS`; a resubmit from the wallet re-queues it without shortening the schedule; fix the cause (gas, memory, node) meanwhile |
 | Return `failed` with a message saying it is parked | the same fault repeated `BRIDGE_RETURN_MAX_ATTEMPTS` times | fix the cause, then see §9, Un-parking returns |
 | Service restarted | the journal is replayed | nothing to do: queued burns stay queued, a proof the service abandoned to stop (§5, Stopping) re-runs at once without an attempt, one a crash cut off re-runs after the retry backoff, a proven batch is settled or resubmitted after a chain check. A 404 on the wallet's `returnId` means the state directory was lost; the wallet resubmits the blob |
@@ -377,53 +377,78 @@ made under it has settled, then remove it. Point `TRUST_BASE_PATH` at the new
 file and restart the service. The wallet takes the trust base from the SDK's
 network table and needs a release.
 
-**Prover program change.** Any change to the guest, including reading a new
-token format, changes the verifying key, and the key is immutable in the vault.
-For a fresh EVM protocol 5 deployment, follow these steps.
+### Program and deployment checks
+
+The program key is immutable in the vault. A different program key requires a
+fresh vault. For protocol 5, use the committed protocol 5 guest and a fresh
+EVM deployment.
+
+| Phase | Check |
+|---|---|
+| Guest source check | The `guest-check` target rebuilds the guest from the pinned toolchain and compares it byte for byte with the committed ELF. The `Guest ELF` workflow runs this target for changes to its inputs. |
+| Image build | The host stage always checks the committed ELF's SHA-256, derives its key with `sp1-vkey`, compares it with `prover/guest-elf/bridge-return-sp1-guest.vkey` and runs `check-vectors`. The stage looks for the derived key in the selected manifest only when `GUEST_DEPLOYMENT` is nonempty. The standard image workflow leaves that argument unset. |
+| Deployment | Deploy with the verified program key. Read the new vault's `VKEY` and `CONFIG_HASH` and compare them with the program key and the config derived for that vault address. Check that `spentRoot` is zero before opening bridge-in. |
+| Release validation | Run the [manifest-specific build check](#validate-the-deployment-manifest-for-release) for the frozen deployment the image will serve. |
+| Groth16 startup | The service derives the key of `SP1_GUEST_ELF` and compares it with `deployment.vkey` when present. Before opening the journal, it checks `VKEY` and `CONFIG_HASH` against the derived program key and manifest config hash using `BRIDGE_RETURN_VAULT_CMD` at the confirmed cutoff. |
+| Proving snapshot | The events hook supplies history, `VKEY`, `CONFIG_HASH` and `spentRoot` at the same confirmed log cutoff. The service checks the identity again and compares the rebuilt accumulator root with `spentRoot`. See the [watcher contract](../prover/crates/service/README.md#evm-watcher-contract). |
 
 1. Build the program with the `guest-from-source` target of `prover/Dockerfile`.
    Reproduce the committed ELF and its SHA-256. Derive the verifying key with
    `bridge-return-host sp1-vkey <elf>` and compare it with
    `prover/guest-elf/bridge-return-sp1-guest.vkey`.
-2. Deploy a fresh vault with the EVM asset and SP1 Groth16 verifier. Pin the
-   protocol 5 program key and require the deployed `VKEY` and `CONFIG_HASH` to
-   match the expected key and the config emitted for that vault address by
-   `bridge-return-host emit-config`. Check that `spentRoot` is zero before
-   opening bridge-in. Keep the new manifest separate from older records.
-3. Allow-list the current validator set in the vault. Configure the EVM watcher
-   with the vault and its deployment block. Start the service with an explicit
-   `BRIDGE_DEPLOYMENT_CONFIG` and a fresh `BRIDGE_RETURN_STATE_DIR`. Before journal
-   replay, it checks the state marker and checks `VKEY` and `CONFIG_HASH` at the
-   confirmed cutoff using `BRIDGE_RETURN_VAULT_CMD`. The standard launchers use
-   `relayer-eth.js identity`. Proving snapshots check those same fields and compare
-   the replayed root with the vault's `spentRoot` at the log cutoff. If historical
-   logs are unavailable, startup can still reconcile recorded transactions from
-   their receipts.
+2. Deploy a fresh vault with the EVM asset and SP1 Groth16 verifier using
+   `node contracts/tron/scripts/deploy-eth.js vault <asset> <vkey>`. Use the freshly
+   verified program key and the intended verifier in `ETH_SP1_GATEWAY`. Record
+   the vault's deployment block for the watcher. The JSON from
+   `deploy-eth.js freeze <vault>` includes the on-chain key and config hash.
+   Compare the key with the release key and the hash with
+   `bridge-return-host emit-config` using `chain_family: "eip155"`, the new vault
+   address and the same chain, asset, reason tag and domain settings. Verify the
+   empty root and store the verified manifest under a new path in `deployments/`.
+3. [Validate the deployment manifest for release](#validate-the-deployment-manifest-for-release).
+   Allow-list the current validator set. Set the EVM watcher to the new vault and
+   deployment block, and start the Groth16 service with the new manifest and
+   a fresh state directory. Wait for the identity check and the first synced
+   accumulator snapshot before enabling bridge-in.
 4. Stop bridge-in against the old vault. **Return every outstanding token
    through the old vault under the old program first**: the new vault knows
    nothing about the old locks. Value left in the old vault when it is
    abandoned is gone. On the testnet this was written off; in production it is
    a migration window with the old service kept running.
 
+### Validate the deployment manifest for release
+
+On the source revision of the release image, set `BRIDGE_DEPLOYMENT` to the
+new manifest's path relative to `deployments/`. Run this from the repository
+root before using the release for that deployment.
+
+```sh
+: "${BRIDGE_DEPLOYMENT:?set the protocol 5 manifest path relative to deployments/}"
+docker build --platform linux/amd64 -f prover/Dockerfile --target vkey \
+  --build-arg "GUEST_DEPLOYMENT=$BRIDGE_DEPLOYMENT" .
+```
+
+The `vkey` target runs the same host checks as the service image. With this
+argument, the build also requires a `"vkey": "…"` entry for the derived key in
+the selected file. The deployment and startup checks above cover the live
+vault and the config hash.
+
+### Other deployment changes
+
 **Asset or configuration change.** The config hash is immutable, so this is
 the same procedure as a program change.
 
 **Admin hand-over.** `transferAdmin(newAdmin)`, once, from the current admin.
 
-**Service upgrade.** Rebuild the image. It carries the guest ELF committed in
-`prover/guest-elf/`, and the build fails unless that ELF's key is the one the
-deployment file pins. In `sp1_groth16` mode the service makes the same
-comparison at start against `BRIDGE_DEPLOYMENT_CONFIG` and exits on a mismatch.
-`/app/sp1/vkey.txt` in the image shows the key. Replacing the container sends
-SIGTERM, so the deploy waits for the batch in flight to finish (§5, Stopping). Set
-`ETH_CONFIRM_RPC_URL` (`TRON_CONFIRM_RPC_URL`) before moving to an image whose
-entrypoint sets `BRIDGE_RETURN_CONFIRM_CMD`: images that check the command at start
-refuse to start without it, and the earlier one leaves a return released by a
-transaction the service did not submit `submitted` instead of `settled`. A
-replacement `BRIDGE_RETURN_EVENTS_CMD` must name each batch's `txid`, as the Node
-relayers do: since the image that confirms releases, a log without it leaves every
-release the service did not submit `submitted`, a breaking change for such a
-command.
+**Service upgrade.** Validate the target manifest against the release. The
+image carries the committed ELF and reports its key in `/app/sp1/vkey.txt`.
+Replacing the container sends SIGTERM, so the deploy waits for the batch in
+flight to finish (§5, Stopping). With the standard confirmation command
+configured, set `ETH_CONFIRM_RPC_URL` to an independent endpoint before
+restarting. Groth16 startup checks the live identity without scanning the log,
+so a historical log outage can still allow confirmed receipt reconciliation
+after a restart. A never-confirmed release found only through the events hook
+needs its transaction hash and a second RPC before it can settle.
 
 Rolling back to an older image has limits, and getting them wrong can lose the
 ledger. An image from before release confirmation reads an unconfirmed release as

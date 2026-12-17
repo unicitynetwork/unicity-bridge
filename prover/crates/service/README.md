@@ -3,18 +3,18 @@
 The all-Rust **return sequencing + proving service** (dev plan
 [`07-return-service.md`](../../../docs/dev-plan/07-return-service.md), design
 [`integration.md`](../../../docs/dev-plan/integration.md) Part B). It turns a
-wallet's bridge-out **burn** into an on-chain **release** of USDT on Tron,
-collapsing S1–S4 into one process:
+wallet's bridge-out **burn** into an on-chain **release** on the source chain.
+These instructions use an EVM protocol 5 deployment.
 
 ```
  POST /returns ─► S1 intake (precheck) ─► journal + batch policy ─► S3 prove (SP1→Groth16) ─► S4 submit (fulfillBatch) ─► settled
    {tokenCbor,                build the certified      everything pending        one proof for         push USDT to the
-    configHash,               GuestInput in-service     when the prover is free   the whole batch       Tron recipients
+    configHash,               GuestInput in-service     when the prover is free   the whole batch       recipients
     reasonBytes}              (verify the burn)         (up to max_batch_size)    (/batches/:id)
 ```
 
 It is **trustless and disposable**: it holds no user funds or keys (beyond its own
-Tron gas account), can't steal (the vault pays only public leaves proven from the
+settlement account), can't steal (the vault pays only public leaves proven from the
 burn reason) or forge (only a valid Groth16 proof advances `spentRoot`), and its
 local state is a journal of accepted burns, batches and proofs
 (`BRIDGE_RETURN_STATE_DIR`) that a restart replays; every entry is public data
@@ -49,24 +49,52 @@ anyone could resubmit.
    anyone.
 
 The wallet tracks progress by polling `GET /returns/:id` (rich status, below) and,
-independently, by watching the vault's `Released{nullifier}` over Tron RPC.
+independently, by watching the vault's `Released{nullifier}` on the source chain.
 
 ---
 
 ## Install / prerequisites
 
-### Precheck mode (default — no proving)
-Just Rust. This validates burns, sequences batches, and exercises the full API and
-status machine without the heavy STARK→Groth16 step. Ideal for wallet integration
-testing.
+### Shared deployment settings
+
+Both modes require `BRIDGE_DEPLOYMENT_CONFIG`, `TRUST_BASE_PATH` and
+`BRIDGE_RETURN_SIMULATE_CMD`. Use the manifest for your fresh EVM protocol 5
+vault. Generate and verify it using the
+[deployment procedure](../../../docs/OPERATIONS.md#9-procedures). The service
+recomputes the config hash from the manifest at load.
+
+For the Node relayer, install dependencies and build the vault artifact in
+`contracts/tron` with `npm ci` and `npm run build`. Set `ETH_RPC_URL`,
+`ETH_CHAIN_ID`, `ETH_VAULT` and `ETH_VAULT_DEPLOY_BLOCK` for that deployment in
+the repository's `.env`. A submitter also needs `ETH_SK` to sign settlements.
+Use the following settings from `prover/`, substituting your own protocol 5
+manifest path.
 
 ```bash
-cargo run -p bridge-return-service
+export BRIDGE_DEPLOYMENT_CONFIG=../deployments/sepolia/asset-v5.json
+export TRUST_BASE_PATH=../bft-trustbase.testnet2.json
+export BRIDGE_RETURN_SIMULATE_CMD="${BRIDGE_RETURN_SIMULATE_CMD:-node ../contracts/tron/scripts/relayer-eth.js simulate --stdin}"
+```
+
+### Precheck mode (default)
+
+Precheck mode verifies burns, sequences batches and runs the native batch
+relation without producing a Groth16 proof. It skips guest-key derivation
+and the startup vault identity check. It can run with only the shared
+settings above. With no events command, it starts its accumulator from an
+empty chain view plus any settled transitions in its journal. The stock
+simulation command still reads the EVM vault.
+
+```bash
+BRIDGE_RETURN_PROVE_MODE=precheck_only cargo run -p bridge-return-service
 ```
 
 ### SP1 Groth16 mode (real proofs)
-Reuses the proven CPU-only path (see [`../../../docs/dev-plan/03-status.md`](../../../docs/dev-plan/03-status.md)
-and the `sp1-real-proving` notes). Prerequisites:
+
+In addition to the shared settings, this mode requires `SP1_GUEST_ELF`,
+`BRIDGE_RETURN_VAULT_CMD` and `BRIDGE_RETURN_EVENTS_CMD`. The two hooks must
+read the live vault and follow the [watcher contract](#evm-watcher-contract).
+Startup refuses a missing watcher. Prerequisites:
 
 - **Rust**: `cargo build -p bridge-return-service --release`, and the host built with the
   `sp1` feature, since the service runs `bridge-return-host` for the guest key and every proof:
@@ -75,20 +103,25 @@ and the `sp1-real-proving` notes). Prerequisites:
 - **SP1 toolchain + cached circuit artifacts**: the v6.1.0 circuit + the ~5.86 GB
   `groth16_pk.bin` on disk (downloaded once to `~/.sp1`). `SP1_PROVER=cpu`,
   `SP1_CIRCUIT_MODE=release`.
-- The **guest ELF** for the deployed vkey: `SP1_GUEST_ELF=<path to bridge-return-sp1-guest>`
-  (must match the vault's vkey — currently `0x002b42fa…`).
+- The protocol 5 guest ELF. Use `guest-elf/bridge-return-sp1-guest` from the
+  release whose key the vault holds. Derive and check the key using the
+  [deployment procedure](../../../docs/OPERATIONS.md#9-procedures).
 - Lots of RAM (≥ 64–128 GB to lift `SP1_WORKER_NUM_*` and cut the ~50–60 min
   wall-clock; a single proof saturates the machine, hence the **single-flight**
   queue — never run parallel proofs). Size it for one proof's peak plus the
   service: each proof is a child process and returns its memory when it ends.
 
-Run this from `prover/` with the deployment and relayer configured.
+Run this from `prover/` with the shared settings above. Set
+`BRIDGE_RETURN_STATE_DIR` to a fresh directory for this vault when deploying
+a durable service. Use separate journals for precheck and live proving.
 
 ```bash
+PATH="$PWD/target/release:$PATH" \
 SP1_PROVER=cpu SP1_CIRCUIT_MODE=release \
-SP1_GUEST_ELF=/path/to/bridge-return-sp1-guest \
+SP1_GUEST_ELF="${SP1_GUEST_ELF:-$PWD/guest-elf/bridge-return-sp1-guest}" \
 BRIDGE_RETURN_PROVE_MODE=sp1_groth16 \
 BRIDGE_RETURN_VAULT_CMD="${BRIDGE_RETURN_VAULT_CMD:-node ../contracts/tron/scripts/relayer-eth.js identity}" \
+BRIDGE_RETURN_EVENTS_CMD="${BRIDGE_RETURN_EVENTS_CMD:-node ../contracts/tron/scripts/relayer-eth.js events}" \
 cargo run -p bridge-return-service --release
 ```
 
@@ -99,10 +132,10 @@ cargo run -p bridge-return-service --release
 | Env var | Default | Purpose |
 |---|---|---|
 | `BRIDGE_RETURN_BIND` | `127.0.0.1:8787` | HTTP bind address. |
-| `BRIDGE_DEPLOYMENT_CONFIG` | — | Path to the frozen deployment JSON (`deployments/nile/nile-usdt.json`). **Required.** |
+| `BRIDGE_DEPLOYMENT_CONFIG` | — | Path to the fresh protocol 5 deployment manifest. **Required in both modes.** |
 | `TRUST_BASE_PATH` | — | Path to the trust base JSON (`bft-trustbase.testnet2.json`). **Required.** |
 | `BRIDGE_JUSTIFICATION_TAG` | `1330002` | Source-chain lock-justification CBOR tag (Tron USDT). |
-| `BRIDGE_CONFIG_HASH` | — | If set, the intake cross-checks the envelope's declared `configHash`. |
+| `BRIDGE_CONFIG_HASH` | — | If set, startup also compares it with the config hash derived from the manifest. |
 | `BRIDGE_RETURN_PROVE_MODE` | `precheck_only` | `precheck_only` or `sp1_groth16`. |
 | `SP1_GUEST_ELF` | — | Guest ELF path (required for `sp1_groth16`). |
 | `BRIDGE_RETURN_PROOF_DIR` | `target/bridge-return-service/proofs` | Where proof bundles are written. |
@@ -120,8 +153,8 @@ cargo run -p bridge-return-service --release
 | `BRIDGE_RETURN_FEE_RECIPIENT` | — | Source-chain account (20-byte hex) the fee is paid to. Required with a fee. |
 | `BRIDGE_RETURN_FEE_WINDOW_SECS` | `86400` | Time the service wants between accepting a burn and the burn's fee deadline. |
 | `BRIDGE_RETURN_SUBMIT_CMD` | — | S4 submitter command (see below). Unset = `none`. |
-| `BRIDGE_RETURN_EVENTS_CMD` | — | Chain log command (`relayer-eth.js events` or `relayer.js events`). Unset assumes a pristine vault. A replacement must name each batch's `txid`: a release the log names no transaction for is never confirmed. |
-| `BRIDGE_RETURN_VAULT_CMD` | — | Startup identity command (`relayer-eth.js identity`, set by the standard EVM launchers). Required in `sp1_groth16` mode. Reads `VKEY` and `CONFIG_HASH` at the confirmed cutoff and prints `{"vkey":"0x…","config_hash":"0x…"}` on stdout. |
+| `BRIDGE_RETURN_EVENTS_CMD` | — | Full settlement snapshot (`relayer-eth.js events` in the EVM launchers). **Required in `sp1_groth16`.** See the [watcher contract](#evm-watcher-contract). |
+| `BRIDGE_RETURN_VAULT_CMD` | — | Startup identity lookup (`relayer-eth.js identity` in the EVM launchers). **Required in `sp1_groth16`.** See the [watcher contract](#evm-watcher-contract). |
 | `BRIDGE_RETURN_SIMULATE_CMD` | — | Settlement pre-simulation command: lock-ref and transfer checks (see below). **Required.** |
 | `BRIDGE_RETURN_CONFIRM_CMD` | — | Confirms, on a second source, a release the chain log shows but the service holds no receipt for (`relayer-eth.js confirm --stdin`, which reads `ETH_CONFIRM_RPC_URL`). Unset or empty, such a return stays `submitted` and is not checked again (see below). The image sets it unless it is set, even to an empty value. |
 | `BRIDGE_RETURN_RECEIPT_CMD` | — | Looks up a settlement the relayer signed without seeing it settle (`relayer-eth.js receipt --stdin`, through `ETH_RPC_URL`). Unset or empty, only the chain log decides such a settlement (see below). |
@@ -136,6 +169,60 @@ run: each is run once at startup on nothing to check (for `relayer-eth.js confir
 it verifies against that trust base. A pre-assembled `wireInput` is refused with
 `raw_witness_refused` (HTTP 400), since nothing would pin its trust base to the
 deployment's. Only the in-process test router, built without an intake, takes one.
+
+## EVM watcher contract
+
+The standard EVM launchers set `BRIDGE_RETURN_VAULT_CMD` to
+`relayer-eth.js identity` and `BRIDGE_RETURN_EVENTS_CMD` to
+`relayer-eth.js events`. The legacy Tron events helper lacks the vault
+identity fields required for protocol 5 live proving.
+
+Each command takes no stdin and prints one JSON object on stdout. Send diagnostics
+to stderr. The stock relayer samples the current head per invocation and uses
+`head - ETH_SETTLE_CONFIRMATIONS + 1` as the cutoff. The default depth is 12
+and includes the block containing the transaction. A cutoff below
+`ETH_VAULT_DEPLOY_BLOCK` fails the command.
+
+**`identity`** returns `{"config_hash":"0x…","vkey":"0x…"}` from the vault's
+`CONFIG_HASH` and `VKEY` at that cutoff. Both fields are 32-byte hex strings.
+It reads neither `spentRoot` nor historical logs. Before opening the journal
+in `sp1_groth16` mode, the service checks the config hash against the deployment
+and the key against the running ELF. It also checks `deployment.vkey` against
+the derived ELF key when that manifest field is present. A failed identity
+command or a missing, malformed or mismatched field makes startup exit with
+status 2. A historical log outage can still allow journal replay and confirmed
+receipt recovery.
+
+**`events`** returns `{"batches":[...],"spent_root":"0x…","config_hash":"0x…","vkey":"0x…"}`.
+Groth16 requires all four fields. Precheck with a configured events command
+also requires `batches`, `spent_root` and `config_hash`. The latter two and
+`vkey` are 32-byte hex strings from `spentRoot`, `CONFIG_HASH` and `VKEY` at
+the same cutoff used to cap the log scan. The scan starts at the vault
+deployment block and includes the cutoff. Each batch contains `nullifiers`
+(32-byte hex strings in release log order), `spent_root_old` and
+`spent_root_new` (32-byte hex strings from the batch event), and `txid` (the
+settlement transaction hash).
+The decoder can replay a batch with no `txid`, but a log-only release with no
+transaction hash cannot be independently confirmed.
+
+The stock EVM relayer fetches `BatchFulfilled` and `Released` in windows of
+up to 10,000 blocks, then sorts by block and log index. Each header must name a
+transaction and a positive integer batch size. It must be followed by exactly that
+many releases from the same block and transaction. The watcher fails on
+orphan, missing, surplus or mismatched releases. It writes the snapshot only
+after all reads and grouping succeed.
+
+The stock relayer retries transient RPC reads after 1, 2 and 4 seconds and
+exits nonzero on failure. When the snapshot command cannot run, times out
+(`BRIDGE_RETURN_COMMAND_TIMEOUT_SECS`, default 600) or exits nonzero, the
+service treats the snapshot as unavailable. Before proving or settling, it
+retries unavailable snapshots as described under [status semantics](#status-semantics).
+The service checks the config hash and, in Groth16 mode, the guest key on every
+snapshot. It follows the batch root transitions from the empty root, merging
+known settlements in its journal, and checks the result against `spent_root`.
+Invalid JSON, an identity mismatch or invalid replay fails the batch's sync
+check immediately. A failed snapshot or rebuild on `GET /accumulator` returns
+HTTP 503 with `chain_unsynced`.
 
 ---
 
@@ -204,8 +291,9 @@ whose message says so. The chain log is read before proving and again before
 settling; when `BRIDGE_RETURN_EVENTS_CMD` fails to run, times out or exits
 non-zero, the batch reads it again after 15, 30 and 60 seconds before it fails
 as `service_unavailable`, so a single failed RPC request costs no attempt and
-does not throw away a finished proof. A log that is read but does not reproduce
-the vault's root fails the batch at once as `chain_rejected`. `POST /returns` is
+does not throw away a finished proof. A malformed snapshot, a vault identity
+mismatch, or an invalid replay fails the batch at once as `chain_rejected`.
+`POST /returns` is
 idempotent on the nullifier, with one exception: a recoverably failed return is
 queued again by a resubmit (`duplicate: false`) without shortening its schedule.
 
@@ -251,7 +339,7 @@ without touching the queue:
 
 Example (wrapping the proven relayer):
 ```bash
-BRIDGE_RETURN_SUBMIT_CMD='node /path/contracts/tron/scripts/relayer-eth.js settle --stdin'
+export BRIDGE_RETURN_SUBMIT_CMD='node ../contracts/tron/scripts/relayer-eth.js settle --stdin'
 ```
 
 ### Release confirmation
@@ -309,18 +397,15 @@ returns false on success).
 
 ## Integration with the wallet (Sphere)
 
-1. Run the service (precheck mode is enough to exercise the wallet flow):
-   ```bash
-   BRIDGE_DEPLOYMENT_CONFIG=$PWD/deployments/nile/nile-usdt.json \
-   TRUST_BASE_PATH=$PWD/bft-trustbase.testnet2.json \
-   cargo run -p bridge-return-service
-   ```
-2. Point the wallet at it: set `VITE_BRIDGE_RETURN_SERVICE_URL_NILE_USDT=http://localhost:8787`
-   in `sphere/.env` (`VITE_BRIDGE_RETURN_SERVICE_URL_SEPOLIA_USDC` for a service
-   running the Sepolia deployment), or override the manifest's `returnServiceUrl`.
-   The plugin's `ReturnServiceClient` is typed to this API.
-3. Bridge out in the UI → the wallet POSTs the envelope → tracks
-   `queued→proving→…→settled` and shows the settle txid.
+1. Run the service with the shared deployment settings above. Precheck mode
+   exercises intake and batching. Use Groth16 to exercise on-chain settlement.
+2. Use the same vault, asset and config hash in Sphere's EVM manifest. Set
+   `settlementVersion: 2` for the grouped config hash and point
+   `returnServiceUrl` at the service. The wallet build can supply the service
+   URL through `VITE_BRIDGE_RETURN_SERVICE_URL_SEPOLIA_USDC` for its Sepolia USDC
+   deployment. The plugin's `ReturnServiceClient` uses this API.
+3. Bridge out in the UI. The wallet posts the envelope and tracks the return.
+   In Groth16 mode, it shows the settlement transaction once the batch settles.
 
 The wallet derives the **same** nullifier/leaf the service does — the live e2e
 backstop is `packages/bridge-plugin/demo/bridge-back-e2e.ts` (asserts wallet ==

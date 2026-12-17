@@ -1,5 +1,8 @@
 # 09 — Ethereum Sepolia deployment
 
+This records the earlier Sepolia USDC deployment. Follow the
+[EVM deployment and release checks](../OPERATIONS.md#9-procedures) for protocol 5.
+
 Why, what was checked, and how the vault is deployed on Ethereum Sepolia
 against Circle's USDC. The Tron material (`contracts/tron`, `deployments/nile`,
 the Nile scripts and docs) stays in place; nothing here replaces it.

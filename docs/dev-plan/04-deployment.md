@@ -1,5 +1,8 @@
 # 04 — Nile deployment procedure
 
+This is the historical Nile procedure. For a protocol 5 deployment, follow
+the [EVM deployment and release checks](../OPERATIONS.md#9-procedures).
+
 How to deploy the source-chain contracts (`contracts/tron/`) to the **Tron Nile
 testnet** and wire them to the prover's real proof. This is the runbook for the
 on-chain half of M3 (`01` M3, `03-status.md` next-work #1/#2).
@@ -84,7 +87,7 @@ constructor(BridgeConfig cfg, IProofVerifier verifier_, bytes32 vkey, address ad
 ```
 
 - `verifier_` = `TRON_VERIFIER`
-- `vkey` = the current circuit's `vkey` (`0x002b42fa331ad29852eca758fb92cc64c41b349c2d982242a6b60f94a0ff0fb3` after the SMT-accumulator rework; regenerate per circuit version with `sp1-vkey` — it changes whenever the guest ELF changes)
+- `vkey` = the verifying key derived with `sp1-vkey` from the guest ELF for that Nile release
 - `admin_` = `TRON_ACCOUNT`
 - `pullPayments` = settlement mode (§9 batch atomicity). `false` (default) pushes
   transfers inline — simplest, but **one reverting/blocklisted recipient bricks the
