@@ -97,11 +97,11 @@ Service environment (defaults from `prover/docker/entrypoint.sh`):
 | Variable | Default | Meaning |
 |---|---|---|
 | `BRIDGE_RETURN_PROVE_MODE` | `precheck_only` | `sp1_groth16` for real proofs |
-| `BRIDGE_DEPLOYMENT_CONFIG` | required by the entrypoint | the protocol 5 manifest. Compose sets it under `/app/deployments/` from `BRIDGE_DEPLOYMENT`, which must name your fresh deployment. |
+| `BRIDGE_DEPLOYMENT_CONFIG` | required by the entrypoint | the protocol 5 manifest. Compose sets it under `/app/deployments/` from required `BRIDGE_DEPLOYMENT`, which must name your fresh deployment. |
 | `TRUST_BASE_PATH` | `/app/bft-trustbase.testnet2.json` | validator set the burns must verify under |
 | `UNICITY_GATEWAY`, `UNICITY_API_KEY` | testnet2 gateway, none | certificate source |
 | `BRIDGE_JUSTIFICATION_TAG` | `1330002` | the mint-reason tag of the bridged asset |
-| `BRIDGE_RETURN_STATE_DIR` | `/data/state` | the journal, on the `return-data` volume |
+| `BRIDGE_RETURN_STATE_DIR` | required | a dedicated journal directory for this deployment on the `return-data` volume, e.g. `/data/sepolia-usdc-proto5` |
 | `BRIDGE_RETURN_MAX_BATCH_SIZE`, `BRIDGE_RETURN_MAX_BATCH_BYTES` | `8`, `8388608` | most burns, and most summed input bytes, in one proof |
 | `BRIDGE_RETURN_IDLE_WAIT_SECS` | `0` | collection window before the first proof when the service is idle |
 | `BRIDGE_RETURN_COMMAND_TIMEOUT_SECS` | `600` | service timeout for the relayer commands. An identity timeout fails Groth16 startup. An events timeout is retried during batch sync. The EVM relayer's `settle` stops waiting for the receipt 30 s before the timeout and reports the transaction as unconfirmed (§5). |
@@ -125,7 +125,15 @@ Service environment (defaults from `prover/docker/entrypoint.sh`):
 
 From the repository root, configure the EVM vault and RPC settings in `.env`
 and set `BRIDGE_DEPLOYMENT` to the protocol 5 manifest path relative to
-`deployments/`. Set `BRIDGE_RETURN_PROVE_MODE` to the intended mode.
+`deployments/` and `BRIDGE_RETURN_STATE_DIR` to a new directory under `/data`
+named for that deployment. Both settings are required. The service records its
+protocol version, config hash and proving mode in `bridge-state-version` before
+opening the journal. An unmarked directory containing state or a marker for
+another version, deployment or proving mode is refused. Use a fresh directory
+for a mode switch or an older marker. The service holds an exclusive lock on
+`bridge-state.lock` while using the directory. Keep the lock file in place and the
+old directory for the old service.
+Set `BRIDGE_RETURN_PROVE_MODE` to the intended mode.
 
 ```sh
 docker compose up -d return-service
@@ -319,7 +327,7 @@ never checked against Nile (§8).
 `provingSinceMs`, `lastProofMs`, `averageProofMs`, `unconfirmedReleases`, `unconfirmedSettlements`, `maxBatchSize`,
 `idleWaitMs`, `proveMode`, `chainSync`. `GET /accumulator` returns `synced`, `spentRoot`, `spentCount`.
 Logs are structured (`RUST_LOG`, default info). The journal itself is readable:
-`jq -c 'keys[0]' /data/state/journal.jsonl` lists the event types.
+`jq -c 'keys[0]' "$BRIDGE_RETURN_STATE_DIR/journal.jsonl"` lists the event types.
 
 Worth alerting on:
 
@@ -398,7 +406,9 @@ EVM deployment.
    `prover/guest-elf/bridge-return-sp1-guest.vkey`.
 2. Deploy a fresh vault with the EVM asset and SP1 Groth16 verifier using
    `node contracts/tron/scripts/deploy-eth.js vault <asset> <vkey>`. Use the freshly
-   verified program key and the intended verifier in `ETH_SP1_GATEWAY`. Record
+   verified program key and the intended verifier in `ETH_SP1_GATEWAY`. The
+   deployer requires the pinned key and checks the deployed `VKEY` and
+   `CONFIG_HASH` before reporting the vault configuration. Record
    the vault's deployment block for the watcher. The JSON from
    `deploy-eth.js freeze <vault>` includes the on-chain key and config hash.
    Compare the key with the release key and the hash with

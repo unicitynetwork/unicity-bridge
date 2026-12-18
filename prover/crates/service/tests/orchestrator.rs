@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use bridge_return_service::{
     clock::Clock,
-    config::ServiceConfig,
+    config::{ProveMode, ServiceConfig},
     domain::{
         assembler::RejectionKind, batch::BatchStatus, policy::BatchPolicy, retry::RetryPolicy,
     },
@@ -1065,7 +1065,7 @@ async fn restart_reconciles_a_receipt_when_historical_logs_are_unavailable() {
     let config_hash = bridge_return_core::config_hash(&cfg);
     let retry = RetryPolicy::default();
     let now = Clock::default().now_ms();
-    let store = ReturnStore::open_for_deployment(&state, config_hash, retry, now).unwrap();
+    let store = ReturnStore::open_for_deployment(&state, config_hash, ProveMode::Sp1Groth16, retry, now).unwrap();
     let chain = FakeChainLog::new();
     chain.transaction("0xfeed", SettlementState::Pending);
     let h = Harness::start(
@@ -1158,7 +1158,7 @@ async fn restart_reconciles_a_receipt_when_historical_logs_are_unavailable() {
     assert!(!dir.path().join("history").exists());
     assert!(!dir.path().join("reproved").exists());
     assert!(!dir.path().join("duplicate").exists());
-    let restored = ReturnStore::open_for_deployment(&state, config_hash, retry, now).unwrap();
+    let restored = ReturnStore::open_for_deployment(&state, config_hash, ProveMode::Sp1Groth16, retry, now).unwrap();
     let record = restored.get("a").unwrap();
     assert_eq!(record.status, ReturnStatus::Settled);
     assert_eq!(record.settle_txid.as_deref(), Some("0xfeed"));

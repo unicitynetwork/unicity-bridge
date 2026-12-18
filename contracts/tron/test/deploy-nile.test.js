@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
-const { groupedConfigHash, verifyVaultPins } = require("../scripts/deploy-nile.js");
+const { groupedConfigHash, verifyVaultPins } = require("../scripts/deploy-pins.js");
 
 const KEY_FILE = "prover/guest-elf/bridge-return-sp1-guest.vkey";
 const KEY = fs.readFileSync(path.resolve(__dirname, "../../..", KEY_FILE), "utf8").trim();
@@ -19,6 +19,7 @@ describe("Nile grouped vault deployment", () => {
       fs.mkdirSync(path.dirname(script), { recursive: true });
       fs.mkdirSync(path.dirname(keyFile), { recursive: true });
       fs.copyFileSync(path.join(__dirname, "../scripts/deploy-nile.js"), script);
+      fs.copyFileSync(path.join(__dirname, "../scripts/deploy-pins.js"), path.join(path.dirname(script), "deploy-pins.js"));
       fs.writeFileSync(keyFile, KEY + "\n");
       const env = { NODE_PATH: require.resolve.paths("tronweb").join(path.delimiter) };
 
@@ -45,20 +46,21 @@ describe("Nile grouped vault deployment", () => {
     const [deployer] = await ethers.getSigners();
     const asset = await ethers.deployContract("MockTRC20");
     const verifier = await ethers.deployContract("MockProofVerifier");
-    const cfg = [3448148188n, deployer.address, await asset.getAddress(),
-      ethers.id("type"), ethers.id("coin"), 39048n, ethers.id("lock"), ethers.id("nullifier")];
+    const cfg = {
+      sourceChainId: 3448148188n, vault: deployer.address, asset: await asset.getAddress(),
+      tokenType: ethers.id("type"), coinId: ethers.id("coin"), reasonTag: 39048n,
+      lockDomain: ethers.id("lock"), nullifierDomain: ethers.id("nullifier"),
+    };
     const vault = await ethers.deployContract("UnicityBridgeVault", [
       cfg, await verifier.getAddress(), KEY, deployer.address, false,
     ]);
     const expected = groupedConfigHash(cfg, await vault.getAddress());
-    // Adapt the two TronWeb reads to the contract deployed by Hardhat.
-    const reads = {
-      VKEY: () => ({ call: () => vault.VKEY() }),
-      CONFIG_HASH: () => ({ call: () => vault.CONFIG_HASH() }),
-    };
-    await verifyVaultPins(reads, KEY, expected);
-    await expect(verifyVaultPins(reads, HISTORICAL, expected)).to.be.rejectedWith("deployed VKEY mismatch");
-    await expect(verifyVaultPins(reads, KEY, groupedConfigHash(cfg, deployer.address)))
+    // Supply the two read calls from a contract deployed by Hardhat.
+    const readVkey = () => vault.VKEY();
+    const readConfigHash = () => vault.CONFIG_HASH();
+    await verifyVaultPins(readVkey, readConfigHash, KEY, expected);
+    await expect(verifyVaultPins(readVkey, readConfigHash, HISTORICAL, expected)).to.be.rejectedWith("deployed VKEY mismatch");
+    await expect(verifyVaultPins(readVkey, readConfigHash, KEY, groupedConfigHash(cfg, deployer.address)))
       .to.be.rejectedWith("deployed CONFIG_HASH mismatch");
   });
 });

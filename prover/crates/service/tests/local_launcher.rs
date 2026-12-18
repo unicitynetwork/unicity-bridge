@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use bridge_return_service::config::ProveMode;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -112,39 +113,162 @@ fn service_rejects_legacy_manifest_before_opening_either_journal() {
 }
 
 #[test]
-fn v5_store_refuses_unmarked_or_foreign_state_without_touching_its_journal() {
+fn store_refuses_unmarked_or_foreign_state_without_touching_its_journal() {
     use bridge_return_service::store::ReturnStore;
     let old = tempfile::tempdir().unwrap();
     let legacy = old.path().join("journal.jsonl");
     fs::write(&legacy, LEGACY_JOURNAL).unwrap();
-    assert!(ReturnStore::open_for_deployment(old.path(), [1; 32], Default::default(), 0).is_err());
+    let err = ReturnStore::open_for_deployment(
+        old.path(),
+        [1; 32],
+        ProveMode::PrecheckOnly,
+        Default::default(),
+        0,
+    )
+    .err()
+    .unwrap();
+    assert!(err
+        .to_string()
+        .contains("nonempty state directory has no bridge state marker"));
     assert_eq!(fs::read(&legacy).unwrap(), LEGACY_JOURNAL);
     assert!(!old.path().join("bridge-state-version").exists());
 
     let fresh = tempfile::tempdir().unwrap();
-    drop(ReturnStore::open_for_deployment(fresh.path(), [1; 32], Default::default(), 0).unwrap());
-    drop(ReturnStore::open_for_deployment(fresh.path(), [1; 32], Default::default(), 0).unwrap());
+    drop(
+        ReturnStore::open_for_deployment(
+            fresh.path(),
+            [1; 32],
+            ProveMode::PrecheckOnly,
+            Default::default(),
+            0,
+        )
+        .unwrap(),
+    );
+    drop(
+        ReturnStore::open_for_deployment(
+            fresh.path(),
+            [1; 32],
+            ProveMode::PrecheckOnly,
+            Default::default(),
+            0,
+        )
+        .unwrap(),
+    );
     let journal = fresh.path().join("journal.jsonl");
     let before = fs::read(&journal).unwrap();
-    assert!(
-        ReturnStore::open_for_deployment(fresh.path(), [2; 32], Default::default(), 0).is_err()
-    );
+    let err = ReturnStore::open_for_deployment(
+        fresh.path(),
+        [2; 32],
+        ProveMode::PrecheckOnly,
+        Default::default(),
+        0,
+    )
+    .err()
+    .unwrap();
+    assert!(err
+        .to_string()
+        .contains("bridge state version, deployment or proving mode mismatch"));
     assert_eq!(fs::read(&journal).unwrap(), before);
 }
 
 #[test]
-fn v5_state_recovers_from_an_interrupted_first_marker_write() {
+fn state_recovers_from_an_interrupted_first_marker_write() {
     use bridge_return_service::store::ReturnStore;
 
     let dir = tempfile::tempdir().unwrap();
     let staged = dir.path().join(".bridge-state-version.pending-9Az21c");
-    fs::write(&staged, b"5 0xpartial write").unwrap();
+    fs::write(&staged, b"partial write").unwrap();
 
-    drop(ReturnStore::open_for_deployment(dir.path(), [2; 32], Default::default(), 0).unwrap());
+    drop(
+        ReturnStore::open_for_deployment(
+            dir.path(),
+            [2; 32],
+            ProveMode::PrecheckOnly,
+            Default::default(),
+            0,
+        )
+        .unwrap(),
+    );
     assert!(!staged.exists());
     assert_eq!(
         fs::read_to_string(dir.path().join("bridge-state-version")).unwrap(),
-        format!("5 0x{}\n", "02".repeat(32)),
+        format!(
+            "{} 0x{} precheck_only\n",
+            bridge_return_core::BRIDGE_PROTO_VERSION,
+            "02".repeat(32)
+        ),
     );
-    assert!(ReturnStore::open_for_deployment(dir.path(), [2; 32], Default::default(), 0).is_ok());
+    assert!(ReturnStore::open_for_deployment(
+        dir.path(),
+        [2; 32],
+        ProveMode::PrecheckOnly,
+        Default::default(),
+        0
+    )
+    .is_ok());
+}
+
+#[test]
+fn state_refuses_a_proving_mode_switch_before_replay() {
+    use bridge_return_service::store::ReturnStore;
+    for (original, other) in [
+        (ProveMode::PrecheckOnly, ProveMode::Sp1Groth16),
+        (ProveMode::Sp1Groth16, ProveMode::PrecheckOnly),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        drop(
+            ReturnStore::open_for_deployment(dir.path(), [1; 32], original, Default::default(), 0)
+                .unwrap(),
+        );
+        let journal = dir.path().join("journal.jsonl");
+        let marker = dir.path().join("bridge-state-version");
+        let before = fs::read(&journal).unwrap();
+        let pin = fs::read(&marker).unwrap();
+        let err =
+            ReturnStore::open_for_deployment(dir.path(), [1; 32], other, Default::default(), 0)
+                .err()
+                .unwrap();
+        assert!(err.to_string().contains("proving mode mismatch"));
+        assert_eq!(fs::read(&journal).unwrap(), before);
+        assert_eq!(fs::read(&marker).unwrap(), pin);
+        assert!(ReturnStore::open_for_deployment(
+            dir.path(),
+            [1; 32],
+            original,
+            Default::default(),
+            0
+        )
+        .is_ok());
+    }
+}
+
+#[test]
+fn state_directory_has_one_owner_until_the_last_handle_drops() {
+    use bridge_return_service::store::ReturnStore;
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        ReturnStore::open_for_deployment(
+            dir.path(),
+            [1; 32],
+            ProveMode::PrecheckOnly,
+            Default::default(),
+            0,
+        )
+    };
+    let owner = open().unwrap();
+    let clone = owner.clone();
+    drop(owner);
+    let journal = dir.path().join("journal.jsonl");
+    let marker = dir.path().join("bridge-state-version");
+    let before = fs::read(&journal).unwrap();
+    let pin = fs::read(&marker).unwrap();
+    let err = open().err().unwrap();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    assert!(err
+        .to_string()
+        .contains("state directory is already in use"));
+    assert_eq!(fs::read(&journal).unwrap(), before);
+    assert_eq!(fs::read(&marker).unwrap(), pin);
+    drop(clone);
+    assert!(open().is_ok());
 }

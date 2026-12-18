@@ -40,7 +40,8 @@ services:
       GOMEMLIMIT: ${GOMEMLIMIT:-14GiB}
       GOGC: ${GOGC:-50}
       RUST_LOG: ${RUST_LOG:-bridge_return_service=info,tower_http=info,sp1_prover=info,sp1_sdk=info}
-      BRIDGE_DEPLOYMENT_CONFIG: /app/deployments/${BRIDGE_DEPLOYMENT:-sepolia/sepolia-usdc.json}
+      BRIDGE_DEPLOYMENT_CONFIG: /app/deployments/${BRIDGE_DEPLOYMENT:?set a grouped-settlement manifest}
+      BRIDGE_RETURN_STATE_DIR: ${BRIDGE_RETURN_STATE_DIR:?set a state directory for this grouped-settlement deployment}
       BRIDGE_RELAYER: ${BRIDGE_RELAYER:-relayer-eth.js}
       BRIDGE_RETURN_VAULT_CMD: ${BRIDGE_RETURN_VAULT_CMD:-}
       UNICITY_GATEWAY: ${UNICITY_GATEWAY:-https://gateway.testnet2.unicity.network}

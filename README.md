@@ -17,7 +17,9 @@ docs/dev-plan/             historical plans and status notes
 
 Copy `.env.example` to `.env` for local deploy, relayer, demo, and return-service
 commands. The example keeps deployment-specific public constants aligned with the
-Nile USDT deployment and uses placeholders for signer/API secrets.
+Nile USDT deployment and uses placeholders for signer/API secrets. For the
+return service, deploy a fresh grouped-settlement vault and select its manifest
+and a dedicated state directory explicitly. See [Operations](docs/OPERATIONS.md#5-running-the-service).
 
 The compatibility boundary is `protocol/interop.md` plus
 `protocol/vectors/`. Contracts, TypeScript, and prover code must reproduce those

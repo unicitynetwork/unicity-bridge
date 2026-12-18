@@ -1,14 +1,20 @@
 use std::{
+    fs::{self, File, OpenOptions},
     io,
     path::Path,
     sync::{Arc, Mutex},
 };
 
 use bridge_return_core::{PublicValues, ReturnLeaf, SourceLockRef};
+use nix::{
+    errno::Errno,
+    fcntl::{Flock, FlockArg},
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::{
+    config::ProveMode,
     domain::{
         batch::Batch,
         burn::Burn,
@@ -31,6 +37,8 @@ struct Inner {
     ledger: Ledger,
     journal: Journal,
     retry: RetryPolicy,
+    // Dropped after the journal when the last store handle goes away.
+    _state_lock: Option<Flock<File>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -190,6 +198,30 @@ pub struct PublicValuesHex {
     pub total_amount: String,
 }
 
+const STATE_LOCK_FILE: &str = "bridge-state.lock";
+
+fn lock_state_directory(dir: &Path) -> io::Result<Flock<File>> {
+    fs::create_dir_all(dir)?;
+    // Leave the lock file in place: unlinking it would let another process lock a
+    // different inode while a service is still using the state directory.
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(STATE_LOCK_FILE))?;
+    Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|(_, err)| {
+        if err == Errno::EWOULDBLOCK {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "state directory is already in use by another service",
+            )
+        } else {
+            io::Error::other(format!("cannot lock state directory: {err}"))
+        }
+    })
+}
+
 impl Default for ReturnStore {
     fn default() -> Self {
         Self::memory(RetryPolicy::default())
@@ -198,30 +230,43 @@ impl Default for ReturnStore {
 
 impl ReturnStore {
     pub fn memory(retry: RetryPolicy) -> Self {
-        Self::new(Ledger::default(), Journal::Memory, retry)
+        Self::new(Ledger::default(), Journal::Memory, retry, None)
     }
 
-    /// Admit only fresh or already marked v5 state for this vault.
+    /// Admit only fresh or already marked state for this protocol, vault and proving mode.
     pub fn open_for_deployment(
         dir: &Path,
         config_hash: [u8; 32],
+        mode: ProveMode,
         retry: RetryPolicy,
         now_ms: u128,
     ) -> io::Result<Self> {
-        use std::{fs, io::Write};
+        use std::io::Write;
 
         const STAGING_PREFIX: &str = ".bridge-state-version.pending-";
         const STAGING_SUFFIX_LEN: usize = 6;
-        fs::create_dir_all(dir)?;
+        let state_lock = lock_state_directory(dir)?;
         let marker = dir.join("bridge-state-version");
-        let expected = format!("{} {}\n", bridge_return_core::BRIDGE_PROTO_VERSION, hex32(&config_hash));
+        let mode = match mode {
+            ProveMode::PrecheckOnly => "precheck_only",
+            ProveMode::Sp1Groth16 => "sp1_groth16",
+        };
+        let expected = format!(
+            "{} {} {}\n",
+            bridge_return_core::BRIDGE_PROTO_VERSION,
+            hex32(&config_hash),
+            mode
+        );
         match fs::read_to_string(&marker) {
             Ok(actual) if actual == expected => {}
-            Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "bridge state version or deployment mismatch")),
+            Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "bridge state version, deployment or proving mode mismatch; select a fresh BRIDGE_RETURN_STATE_DIR")),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 let mut interrupted = Vec::new();
                 for entry in fs::read_dir(dir)? {
                     let entry = entry?;
+                    if entry.file_name() == STATE_LOCK_FILE {
+                        continue;
+                    }
                     let recognized = entry.file_name().to_str()
                         .and_then(|name| name.strip_prefix(STAGING_PREFIX))
                         .is_some_and(|suffix| {
@@ -229,7 +274,7 @@ impl ReturnStore {
                                 && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
                         });
                     if !recognized || !entry.file_type()?.is_file() {
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, "nonempty state directory has no bridge state marker"));
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "nonempty state directory has no bridge state marker; select a fresh BRIDGE_RETURN_STATE_DIR"));
                     }
                     interrupted.push(entry.path());
                 }
@@ -251,10 +296,20 @@ impl ReturnStore {
             }
             Err(err) => return Err(err),
         }
-        Self::open(dir, retry, now_ms)
+        Self::replay(dir, retry, now_ms, state_lock)
     }
 
     pub fn open(dir: &Path, retry: RetryPolicy, now_ms: u128) -> io::Result<Self> {
+        let state_lock = lock_state_directory(dir)?;
+        Self::replay(dir, retry, now_ms, state_lock)
+    }
+
+    fn replay(
+        dir: &Path,
+        retry: RetryPolicy,
+        now_ms: u128,
+        state_lock: Flock<File>,
+    ) -> io::Result<Self> {
         let (mut journal, events) = Journal::open(dir)?;
         let mut ledger = Ledger::default();
         for event in events {
@@ -265,15 +320,21 @@ impl ReturnStore {
             ledger.apply(event, &retry);
         }
         journal.compact(&ledger)?;
-        Ok(Self::new(ledger, journal, retry))
+        Ok(Self::new(ledger, journal, retry, Some(state_lock)))
     }
 
-    fn new(ledger: Ledger, journal: Journal, retry: RetryPolicy) -> Self {
+    fn new(
+        ledger: Ledger,
+        journal: Journal,
+        retry: RetryPolicy,
+        state_lock: Option<Flock<File>>,
+    ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 ledger,
                 journal,
                 retry,
+                _state_lock: state_lock,
             })),
             changed: Arc::new(Notify::new()),
         }
