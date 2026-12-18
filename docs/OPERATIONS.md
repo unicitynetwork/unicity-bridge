@@ -45,6 +45,9 @@ prover is untrusted: anyone may run one, and a wrong proof fails on chain.
 - **Network.** Outbound HTTPS to the EVM RPC, the Unicity gateway and the
   artifact bucket. Inbound HTTPS from wallets on the service port (8787 in the
   container). The service speaks plain HTTP; put TLS in front of it.
+  Compose publishes host port 8787 on all interfaces by default. Bind the
+  published port to `127.0.0.1:8787:8787` for local use, or put it behind a
+  proxy with request rate limits when making it available externally.
 - **Settlement account.** A source-chain account with enough native currency
   for gas. One settlement costs about 287,000 energy on Tron (verify plus
   transfer); price it with `docs/dev-plan/05-cost-analysis.md`.
@@ -151,8 +154,10 @@ downloads the Groth16 circuit and proving key, about 5.9 GB, into the
 the download. Never set `SP1_CIRCUIT_MODE=dev`: it selects a private artifact
 bucket and a key the vault does not accept.
 
-**Stopping.** SIGTERM drains the service; `docker stop`, `docker compose
-down` and the recreate in `docker compose up -d` all send it. The batch in
+**Stopping.** The image runs the service under Tini, which reaps orphaned
+children and forwards stop signals to the service. SIGTERM drains the service;
+`docker stop`, `docker compose down` and the recreate in `docker compose up -d`
+all send it. The batch in
 flight runs to its end, settled or failed. No other batch starts, and the process
 exits 0 once nothing is in flight, at once when nothing was. Until then it keeps
 answering: `/health` shows `draining: true`, and `POST /returns` keeps accepting
@@ -180,6 +185,12 @@ rebuilds the accumulator through that snapshot's confirmed cutoff. The rebuilt
 root must match the vault's root at the same block for `/accumulator` to report
 `synced: true` in a live deployment. A proof built on a stale root is rejected
 by the vault with `vault: stale root`, so the service rebases and proves again (§8).
+Concurrent `/accumulator` reads share one refresh and reuse its result for
+three seconds. At most 64 outstanding accumulator requests are admitted;
+additional requests receive HTTP 503 with `Retry-After: 3`. Batch
+synchronization always reads the watcher independently. Watcher commands run
+in their own process groups; on timeout the service kills the group and bounds
+cleanup before publishing the failure.
 
 The standard EVM launcher uses `contracts/tron/scripts/relayer-eth.js`.
 It reads vault identity at startup via `BRIDGE_RETURN_VAULT_CMD` and full

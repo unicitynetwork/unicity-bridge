@@ -77,7 +77,7 @@ COPY --from=host /out/sp1/ /
 
 # ---- runtime ---------------------------------------------------------------
 FROM node:22-bookworm-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 tini \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=host /out/bin/ /app/bin/
@@ -90,4 +90,5 @@ COPY bft-trustbase.testnet2.json /app/
 COPY prover/docker/entrypoint.sh /app/entrypoint.sh
 VOLUME ["/root/.sp1", "/data"]
 EXPOSE 8787
-ENTRYPOINT ["/app/entrypoint.sh"]
+# Reap descendants orphaned when a watcher command times out, and forward stop signals.
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint.sh"]

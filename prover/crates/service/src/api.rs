@@ -1,16 +1,23 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{
+        header::{HeaderValue, RETRY_AFTER},
+        StatusCode,
+    },
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use bridge_return_guest::wire;
 use bridge_return_host::s1;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
+use tokio::{
+    sync::{Mutex, Semaphore},
+    time::Instant,
+};
 use tower_http::cors::CorsLayer;
 
 use crate::{
@@ -26,7 +33,13 @@ use crate::{
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(health))
-        .route("/accumulator", get(accumulator))
+        .route(
+            "/accumulator",
+            get(accumulator).layer(Extension(Arc::new(AccumulatorReadState {
+                cache: Arc::new(Mutex::new(None)),
+                admission: Semaphore::new(ACCUMULATOR_MAX_REQUESTS),
+            }))),
+        )
         .route("/returns", post(create_return).get(get_return_by_nullifier))
         .route("/returns/:id", get(get_return))
         .route("/batches/:id", get(get_batch))
@@ -76,7 +89,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
     })
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccumulatorResponse {
     pub synced: bool,
@@ -84,9 +97,46 @@ pub struct AccumulatorResponse {
     pub spent_count: usize,
 }
 
+// Only the read endpoint uses this cache. Batch assembly always synchronizes
+// directly with the watcher before proving.
+const ACCUMULATOR_CACHE_TTL: Duration = Duration::from_secs(3);
+const ACCUMULATOR_MAX_REQUESTS: usize = 64;
+type AccumulatorSnapshot = (Instant, Result<AccumulatorResponse, String>);
+struct AccumulatorReadState {
+    cache: Arc<Mutex<Option<AccumulatorSnapshot>>>,
+    admission: Semaphore,
+}
+
 async fn accumulator(
     State(state): State<Arc<AppState>>,
+    Extension(reads): Extension<Arc<AccumulatorReadState>>,
 ) -> Result<Json<AccumulatorResponse>, ApiError> {
+    // Refuse excess readers before waiting on a potentially slow watcher.
+    let _permit = reads
+        .admission
+        .try_acquire()
+        .map_err(|_| ApiError::AccumulatorBusy)?;
+    let mut cached = reads.cache.clone().lock_owned().await;
+    if let Some((at, result)) = cached.as_ref() {
+        if at.elapsed() < ACCUMULATOR_CACHE_TTL {
+            return result.clone().map(Json).map_err(ApiError::ChainUnsynced);
+        }
+    }
+
+    // Keep ownership of the lock and finish publishing the result even if the
+    // initiating HTTP request disconnects. Other callers share the completed
+    // result, including errors, for the short TTL.
+    let result = tokio::spawn(async move {
+        let result = read_accumulator(&state).await;
+        *cached = Some((Instant::now(), result.clone()));
+        result
+    })
+    .await
+    .map_err(|e| ApiError::ChainUnsynced(format!("accumulator refresh failed: {e}")))?;
+    result.map(Json).map_err(ApiError::ChainUnsynced)
+}
+
+async fn read_accumulator(state: &AppState) -> Result<AccumulatorResponse, String> {
     // Reconstruct the vault's accumulator from its on-chain settlement events
     // (via the configured watcher), verified against the live `spentRoot`. With
     // no watcher this rebuilds the empty log (`spent_root = 0`, pristine vault).
@@ -94,12 +144,12 @@ async fn accumulator(
         .chain_events
         .synced_accumulator(state.store.read(|ledger| ledger.settled_batches()))
         .await
-        .map_err(|e| ApiError::ChainUnsynced(e.to_string()))?;
-    Ok(Json(AccumulatorResponse {
+        .map_err(|e| e.to_string())?;
+    Ok(AccumulatorResponse {
         synced: state.chain_events.is_live(),
         spent_root: format!("0x{}", hex::encode(acc.spent_root)),
         spent_count: acc.spent_count,
-    }))
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,6 +313,8 @@ pub enum ApiError {
     Host(#[from] bridge_return_host::HostError),
     #[error("accumulator not synced to chain: {0}")]
     ChainUnsynced(String),
+    #[error("too many concurrent accumulator requests; retry shortly")]
+    AccumulatorBusy,
     #[error("envelope intake is not configured (set BRIDGE_DEPLOYMENT_CONFIG + TRUST_BASE_PATH)")]
     IntakeUnconfigured,
     #[error("the service already holds {0} unfinished returns; resubmit once some settle")]
@@ -280,9 +332,10 @@ impl IntoResponse for ApiError {
             | ApiError::FeeRefused(_, _)
             | ApiError::PrecheckRejected(_)
             | ApiError::Host(_) => StatusCode::BAD_REQUEST,
-            ApiError::ChainUnsynced(_) | ApiError::IntakeUnconfigured | ApiError::QueueFull(_) => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            ApiError::ChainUnsynced(_)
+            | ApiError::AccumulatorBusy
+            | ApiError::IntakeUnconfigured
+            | ApiError::QueueFull(_) => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::NotFound(_) | ApiError::NotPublished(_, _) => StatusCode::NOT_FOUND,
         };
         let code = match &self {
@@ -290,6 +343,7 @@ impl IntoResponse for ApiError {
             ApiError::PrecheckRejected(_) => "precheck_rejected",
             ApiError::Host(_) => "host_error",
             ApiError::ChainUnsynced(_) => "chain_unsynced",
+            ApiError::AccumulatorBusy => "accumulator_busy",
             ApiError::IntakeUnconfigured => "intake_unconfigured",
             ApiError::QueueFull(_) => "queue_full",
             ApiError::NotFound(_) => "not_found",
@@ -300,6 +354,7 @@ impl IntoResponse for ApiError {
             ApiError::FeeRefused(_, _)
                 | ApiError::Host(_)
                 | ApiError::ChainUnsynced(_)
+                | ApiError::AccumulatorBusy
                 | ApiError::IntakeUnconfigured
                 | ApiError::QueueFull(_)
                 | ApiError::NotPublished(_, _)
@@ -319,7 +374,14 @@ impl IntoResponse for ApiError {
                 "recoverable": recoverable
             }
         }));
-        (status, body).into_response()
+        let mut response = (status, body).into_response();
+        if matches!(self, ApiError::AccumulatorBusy) {
+            response.headers_mut().insert(
+                RETRY_AFTER,
+                HeaderValue::from(ACCUMULATOR_CACHE_TTL.as_secs()),
+            );
+        }
+        response
     }
 }
 

@@ -29,6 +29,11 @@
 use bridge_return_host::s2::{
     parse_settled_log, rebuild_verified, RebuiltAccumulator, SettledBatch, SettledLog,
 };
+use nix::{
+    errno::Errno,
+    sys::signal::{killpg, Signal},
+    unistd::Pid,
+};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -393,35 +398,91 @@ pub fn rebuild_accumulator(
     bridge_return_host::s2::rebuild(batches)
 }
 
-async fn read_command_json(cmd: &str, timeout: Duration) -> Result<serde_json::Value, ChainSyncError> {
-    use std::process::Stdio;
+/// Keep the group armed while a watcher is running, including if its future is cancelled.
+struct WatcherProcessGroup(Option<Pid>);
 
-    let child = tokio::process::Command::new("sh")
+impl WatcherProcessGroup {
+    fn terminate(&mut self) {
+        if let Some(group) = self.0.take() {
+            match killpg(group, Signal::SIGKILL) {
+                Ok(()) | Err(Errno::ESRCH) => {}
+                Err(err) => tracing::warn!(%group, %err, "could not kill watcher process group"),
+            }
+        }
+    }
+}
+
+impl Drop for WatcherProcessGroup {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+async fn read_command_json(
+    cmd: &str,
+    timeout: Duration,
+) -> Result<serde_json::Value, ChainSyncError> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
+    let mut child = tokio::process::Command::new("sh")
         .arg("-c")
         .arg(cmd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .kill_on_drop(true)
-        .output();
-    let output = tokio::time::timeout(timeout, child)
-        .await
-        .map_err(|_| {
-            ChainSyncError::Spawn(format!(
-                "chain command timed out after {}s",
-                timeout.as_secs()
-            ))
-        })?
+        .spawn()
         .map_err(|e| ChainSyncError::Spawn(e.to_string()))?;
+    let mut group = WatcherProcessGroup(child.id().map(|pid| Pid::from_raw(pid as i32)));
+    let mut stdout = child.stdout.take().expect("watcher stdout is piped");
+    let mut stderr = child.stderr.take().expect("watcher stderr is piped");
+    let mut output = Vec::new();
+    let mut errors = Vec::new();
+    let status = {
+        // Drain both pipes concurrently. Reap the shell only after EOF so its PID
+        // still identifies the group if a descendant holds a pipe open after it exits.
+        let collect = async {
+            tokio::try_join!(
+                stdout.read_to_end(&mut output),
+                stderr.read_to_end(&mut errors)
+            )?;
+            child.wait().await
+        };
+        tokio::pin!(collect);
+        match tokio::time::timeout(timeout, &mut collect).await {
+            Ok(result) => {
+                let status = result.map_err(|e| ChainSyncError::Spawn(e.to_string()))?;
+                group.0 = None;
+                status
+            }
+            Err(_) => {
+                group.terminate();
+                // Give killed processes time to close inherited pipes and reap the
+                // shell before publishing the error; never let cleanup hang the cache.
+                if !matches!(
+                    tokio::time::timeout(Duration::from_secs(1), &mut collect).await,
+                    Ok(Ok(_))
+                ) {
+                    tracing::warn!("watcher process group cleanup did not finish");
+                }
+                return Err(ChainSyncError::Spawn(format!(
+                    "chain command timed out after {}s",
+                    timeout.as_secs()
+                )));
+            }
+        }
+    };
 
-    if !output.status.success() {
+    if !status.success() {
         return Err(ChainSyncError::CommandFailed {
-            status: output.status.to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            status: status.to_string(),
+            stderr: String::from_utf8_lossy(&errors).trim().to_string(),
         });
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&output);
     serde_json::from_str(stdout.trim()).map_err(|e| {
         ChainSyncError::Decode(format!(
             "chain command stdout is not valid JSON ({e}); got: {}",
@@ -477,6 +538,172 @@ mod tests {
             backend: Backend::Command(cmd.to_string()),
             ..ChainEvents::none().with_timeout(Duration::from_secs(5))
         }
+    }
+
+    fn accumulator_router(chain_events: ChainEvents) -> axum::Router {
+        crate::router(crate::AppState {
+            config: crate::config::ServiceConfig::default(),
+            store: crate::store::ReturnStore::memory(Default::default()),
+            clock: crate::clock::Clock::default(),
+            intake: None,
+            chain_events,
+            drain: crate::shutdown::Drain::default(),
+            submits: false,
+        })
+    }
+
+    async fn accumulator_request(app: axum::Router) -> axum::response::Response {
+        use tower::ServiceExt;
+        app.oneshot(
+            axum::http::Request::get("/accumulator")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn accumulator_response(app: axum::Router) -> axum::http::StatusCode {
+        accumulator_request(app).await.status()
+    }
+
+    #[tokio::test]
+    async fn concurrent_accumulator_requests_share_one_events_invocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = dir.path().join("calls");
+        let command = format!(
+            "echo call >> '{}'; sleep 0.1; echo '{{\"batches\":[],\"spent_root\":\"{}\"}}'",
+            calls.display(),
+            "00".repeat(32)
+        );
+        let app = accumulator_router(events(&command));
+        let requests: Vec<_> = (0..32)
+            .map(|_| tokio::spawn(accumulator_response(app.clone())))
+            .collect();
+        for request in requests {
+            assert_eq!(request.await.unwrap(), axum::http::StatusCode::OK);
+        }
+        assert_eq!(
+            accumulator_response(app.clone()).await,
+            axum::http::StatusCode::OK
+        );
+        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(accumulator_response(app).await, axum::http::StatusCode::OK);
+        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn excess_accumulator_requests_are_refused_without_waiting() {
+        use std::{
+            future::{poll_fn, Future},
+            task::Poll,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let calls = dir.path().join("calls");
+        let release = dir.path().join("release");
+        let command = format!(
+            "echo call >> '{}'; while [ ! -e '{}' ]; do sleep 0.02; done; echo '{{\"batches\":[],\"spent_root\":\"{}\"}}'",
+            calls.display(), release.display(), "00".repeat(32)
+        );
+        let app = accumulator_router(events(&command));
+        let mut requests = Vec::new();
+        // Poll each request to its first suspension so all 64 have taken a permit.
+        for _ in 0..64 {
+            let mut request = Box::pin(accumulator_response(app.clone()));
+            assert!(poll_fn(|cx| Poll::Ready(request.as_mut().poll(cx)))
+                .await
+                .is_pending());
+            requests.push(request);
+        }
+        let response =
+            tokio::time::timeout(Duration::from_millis(200), accumulator_request(app.clone()))
+                .await
+                .expect("overload waited for the watcher");
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(response.headers()[axum::http::header::RETRY_AFTER], "3");
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(error["error"]["code"], "accumulator_busy");
+        std::fs::write(&release, "").unwrap();
+        for request in requests {
+            assert_eq!(request.await, axum::http::StatusCode::OK);
+        }
+        assert_eq!(accumulator_response(app).await, axum::http::StatusCode::OK);
+        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_initiating_accumulator_request_does_not_cancel_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = dir.path().join("calls");
+        let release = dir.path().join("release");
+        let command = format!(
+            "echo call >> '{}'; while [ ! -e '{}' ]; do sleep 0.02; done; echo '{{\"batches\":[],\"spent_root\":\"{}\"}}'",
+            calls.display(), release.display(), "00".repeat(32)
+        );
+        let app = accumulator_router(events(&command));
+        let first = tokio::spawn(accumulator_response(app.clone()));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !calls.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        let second = tokio::spawn(accumulator_response(app.clone()));
+        std::fs::write(&release, "").unwrap();
+        assert_eq!(second.await.unwrap(), axum::http::StatusCode::OK);
+        assert_eq!(accumulator_response(app).await, axum::http::StatusCode::OK);
+        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_accumulator_refresh_is_shared_and_does_not_block_batch_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("started");
+        let command = format!(
+            "if mkdir '{}' 2>/dev/null; then sleep 3; exit 1; fi; echo '{{\"batches\":[],\"spent_root\":\"{}\"}}'",
+            marker.display(), "00".repeat(32)
+        );
+        let chain = events(&command);
+        let app = accumulator_router(chain.clone());
+        let first = tokio::spawn(accumulator_response(app.clone()));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !marker.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let second = tokio::spawn(accumulator_response(app.clone()));
+        let current =
+            tokio::time::timeout(Duration::from_secs(2), chain.synced_accumulator(Vec::new()))
+                .await
+                .expect("batch sync was blocked by the HTTP refresh")
+                .unwrap();
+        assert_eq!(current.spent_root, [0; 32]);
+        for request in [first, second] {
+            assert_eq!(
+                request.await.unwrap(),
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        assert_eq!(
+            accumulator_response(app.clone()).await,
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(accumulator_response(app).await, axum::http::StatusCode::OK);
     }
 
     fn reading(cmd: &str) -> ChainEvents {
@@ -645,6 +872,106 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.is_unavailable(), "{err}");
+    }
+
+    fn recorded_pid(path: &std::path::Path) -> Pid {
+        Pid::from_raw(
+            std::fs::read_to_string(path)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap(),
+        )
+    }
+
+    async fn assert_watcher_processes_gone(pids: &[Pid]) {
+        use nix::sys::signal::kill;
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while pids.iter().any(|&pid| kill(pid, None) != Err(Errno::ESRCH)) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("watcher process group survived cleanup");
+    }
+
+    #[tokio::test]
+    async fn watcher_timeout_kills_the_direct_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let command = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+        let err = events(&command)
+            .with_timeout(Duration::from_secs(1))
+            .synced_accumulator(Vec::new())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("timed out"));
+        assert_watcher_processes_gone(&[recorded_pid(&pid_file)]).await;
+    }
+
+    #[tokio::test]
+    async fn timed_out_watcher_grandchild_is_gone_before_next_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell_pid = dir.path().join("shell");
+        let child_pid = dir.path().join("child");
+        // The shell exits while sleep still holds its output pipes open. The next
+        // invocation refuses to supply a snapshot if that child is still alive.
+        let command = format!(
+            "if [ ! -e '{child}' ]; then sleep 30 & echo $! > '{child}'; echo $$ > '{shell}'; exit 0; fi; \
+             if kill -0 \"$(cat '{child}')\" 2>/dev/null; then exit 9; fi; \
+             echo '{{\"batches\":[],\"spent_root\":\"{root}\"}}'",
+            child = child_pid.display(), shell = shell_pid.display(), root = "00".repeat(32)
+        );
+        let app = accumulator_router(events(&command).with_timeout(Duration::from_secs(1)));
+        let response =
+            tokio::time::timeout(Duration::from_secs(3), accumulator_request(app.clone()))
+                .await
+                .expect("timed-out watcher held the cache");
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("timed out"));
+        assert_watcher_processes_gone(&[recorded_pid(&shell_pid), recorded_pid(&child_pid)]).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), accumulator_response(app))
+                .await
+                .expect("next accumulator refresh was blocked"),
+            axum::http::StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_watcher_future_kills_its_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell_pid = dir.path().join("shell");
+        let child_pid = dir.path().join("child");
+        let command = format!(
+            "echo $$ > '{}'; sleep 30 & echo $! > '{}'; wait",
+            shell_pid.display(),
+            child_pid.display()
+        );
+        let watcher =
+            tokio::spawn(async move { events(&command).synced_accumulator(Vec::new()).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while std::fs::read_to_string(&child_pid)
+                .ok()
+                .and_then(|pid| pid.trim().parse::<i32>().ok())
+                .is_none()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        watcher.abort();
+        assert!(watcher.await.unwrap_err().is_cancelled());
+        assert_watcher_processes_gone(&[recorded_pid(&shell_pid), recorded_pid(&child_pid)]).await;
     }
 
     #[tokio::test]
