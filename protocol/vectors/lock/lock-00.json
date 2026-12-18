@@ -1,5 +1,5 @@
 {
   "description": "LockRecord -> recipientCommitment + lockDigest (00 §3); lockDigest = keccak256(abi.encode(...))",
-  "in": { "nonce": 7, "amount": "0x00000000000000000000000000000000000000000000000000000000000f4240", "unicity_token_id": "0x730cc92ee0fa6ec313f59967f58e87d47fcbdbe7d081c1d42133f3d07c863a75", "recipient_cbor": "0xa201582103", "config_hash": "0x19b2f2028bb60e88e7b63fd0d7ba2d05dcbbe21be9a7c2dce52f167a29955005" },
-  "out": { "recipient_commitment": "0x50e90a6193b9b714d2f1dd879da6793506b63e9ec356ac077fccaf650b799b19", "lock_digest": "0x386777841a2fec83c19627a4171aeed7059b5b181f436ae0a63424691a9c336f" }
+  "in": { "nonce": 7, "amount": "0x00000000000000000000000000000000000000000000000000000000000f4240", "unicity_token_id": "0x730cc92ee0fa6ec313f59967f58e87d47fcbdbe7d081c1d42133f3d07c863a75", "recipient_cbor": "0xa201582103", "config_hash": "0x3b01cc3af2610245a30bf4e3166d97fa82f1a550fd59e7537170006dd1c4d5a6" },
+  "out": { "recipient_commitment": "0x50e90a6193b9b714d2f1dd879da6793506b63e9ec356ac077fccaf650b799b19", "lock_digest": "0x5867f7afbb65d11a2081323ad0d58ad479bba129fd55ff52f932fc016493bf49" }
 }

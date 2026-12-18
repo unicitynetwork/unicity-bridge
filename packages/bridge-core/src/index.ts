@@ -1,7 +1,7 @@
 /**
  * `@unicitylabs/bridge-core` — the chain-neutral bridge contracts (08 Phase 4,
  * the three-boundary abstraction). A wallet's bridge-in orchestration runs on
- * these interfaces alone; each source chain (Tron today, EVM next) ships a plugin
+ * these interfaces alone; each source chain uses a plugin
  * that *implements* them. The orchestrator therefore never imports a chain
  * package — only this one — so adding a chain is additive, never a fork.
  *
@@ -131,7 +131,7 @@ export interface BridgeSourceAdapter {
 export interface BridgePresentation {
   /** Block-explorer URL for a source-chain transaction. */
   explorerTxUrl(txid: string): string;
-  /** Block-explorer URL for a source-chain address, in the form the chain's wallets show (hex on Ethereum, base58 `T…` on Tron). */
+  /** Block-explorer URL for a source-chain address, in the form the chain's wallets show (hex on Ethereum). */
   explorerAddressUrl(address: string): string;
   /** Structural validity of a destination address on this bridge's source chain. */
   validateAddress(addr: string): boolean;
@@ -143,16 +143,16 @@ export interface BridgePresentation {
  * Chain-neutral fields every bridged-asset manifest carries, whatever the source
  * chain family. Integrity-pinned; all byte fields are lowercase hex, no `0x`. The
  * chain is identified by {chainRef} — a CAIP-2-style string/hex reference
- * (`tron:0x…`, `eip155:1`) — not a JavaScript number; a family's native numeric id
+ * (`eip155:1`) — not a JavaScript number; a family's native numeric id
  * (if any) lives inside that family's plugin manifest variant.
  */
-export type ChainFamily = 'tron' | 'eip155';
+export type ChainFamily = 'eip155';
 
 export interface BridgeManifestBase {
-  /** Human label for the bridged asset, e.g. "USDT (bridged · Tron)". */
+  /** Human label for the bridged asset, e.g. "USDC (bridged · Ethereum)". */
   readonly label: string;
   readonly symbol: string;
-  /** CAIP-2-style chain reference (e.g. `tron:0xcd8690dc`) — the generic chain identity. */
+  /** CAIP-2-style chain reference (e.g. `eip155:11155111`) — the generic chain identity. */
   readonly chainRef: string;
   /** Deployed vault (lock) address, in any of the chain's address forms. */
   readonly vault: string;

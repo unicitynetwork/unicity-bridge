@@ -1,9 +1,6 @@
 # 02 — TS SDK & wallet integration
 
-**Stack:** TypeScript (Node ≥ 22 + browser), `@unicitylabs/state-transition-sdk`,
-`@noble/hashes`, `fetch`-only (no `tronweb`). Lives in `bridge-plugin/`
-(extend), `state-transition-sdk-js/` (burn flow, if missing), and
-`sphere-sdk/token-engine/` (wiring).
+Tron support was removed; the last state is tag `pre-tron-removal`.
 
 **Owns, two halves:**
 1. **Bridge-in verifier plugin** — the wallet-side re-check that a bridged token's
@@ -24,12 +21,8 @@ side never proves and never settles; it constructs and verifies.
 
 `bridge-plugin/` is a complete `IMintJustificationVerifier`:
 
-- `createTronUsdtBridgePlugin(config)` → `{cborTag, tokenTypeHex, coinIdHex,
+- `createBridgePlugin(config)` → `{cborTag, tokenTypeHex, coinIdHex,
   decimals, verifier}` (`src/index.ts`).
-- `TronUsdtMintJustificationVerifier.verify()` (`src/TronUsdtMintJustificationVerifier.ts`):
-  decodes the lock justification, checks trust anchors (chainId / lockContract /
-  assetContract), token type, lock-tx success + confirmations over Tron RPC,
-  amount, and the `{nonce, unicityTokenId, recipientCommitment}` binding.
 - Derivations in `src/identifiers.ts` (`deriveTokenType`, `deriveCoinId`,
   `recipientCommitment`) — these are now frozen in `00` §2/§3.
 - Registered via `MintJustificationVerifierService.register(verifier)`;
@@ -118,20 +111,10 @@ produces is consumed by the circuit, so it is conformance-critical.
 
 ## Shared core (recommended)
 
-Factor the **chain-agnostic** derivations (config/reason/nullifier/leaf encoders,
-`recipientCommitment`, `tokenType/coinId` derivation, `configHash`) into a small
-`@unicitylabs/bridge-core` TS package, depended on by both
-`bridge-plugin` and any future per-chain plugin. The Tron-specific RPC +
-event decoding stays in the per-chain plugin. This mirrors
-`PLUGIN_ARCHITECTURE.md` "logic vs configuration" and keeps the conformance
-surface in one place.
-
 ---
 
 ## Testing & CI
 
-- Vitest, existing `test/` pattern (`verifier.test.ts`, `justification.test.ts`,
-  helpers with a mock `TronRpc`).
 - **Conformance**: consume `bridge-vectors` (`00` §10) — TS must pass `config`,
   `reason`, `nullifier`, `lock` (recipientCommitment), `public`. CI fails on
   mismatch and on `BRIDGE_PROTO_VERSION` skew.

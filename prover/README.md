@@ -125,6 +125,6 @@ derived from `SP1_GUEST_ELF` against `deployment.vkey` when present. It checks
 opening the journal. Both `BRIDGE_RETURN_VAULT_CMD` and
 `BRIDGE_RETURN_EVENTS_CMD` are required for live proving. Every proving
 snapshot checks the vault identity and reconstructed root at its own log
-cutoff. The standard EVM relayer is `contracts/tron/scripts/relayer-eth.js`.
+cutoff. The standard EVM relayer is `contracts/evm/scripts/relayer-eth.js`.
 See the [service setup and watcher contract](crates/service/README.md) and
 [operating procedure](../docs/OPERATIONS.md) for the mode-specific settings.

@@ -22,7 +22,7 @@ use crate::{BridgeExtError, Result};
 const DOMAIN_LOCK: &str = "unicity-bridge-lock:v1";
 const BRIDGE_LOCK_JUSTIFICATION_VERSION: u64 = 1;
 
-pub const TRON_USDT_LOCK_JUSTIFICATION_TAG: u64 = 1_330_002;
+pub const BRIDGE_LOCK_JUSTIFICATION_TAG: u64 = 1_330_002;
 
 /// CBOR tag of the network's fungible value payload (the wallet's
 /// `SpherePaymentData`; `protocol/interop.md` §2.1, `BRIDGING_ANALYSIS.md` §11).
@@ -525,7 +525,7 @@ mod value_payload_tests {
 
     #[test]
     fn encodes_the_wallets_bytes() {
-        // Pinned against sphere-sdk's encoder (bridge-plugin-tron-usdt test/value.test.ts).
+        // Pinned against the wallet encoder (bridge-plugin test/value.test.ts).
         let mut expected = vec![0xd9, 0x98, 0x8a, 0x83, 0x01, 0x81, 0x82, 0x58, 0x20];
         expected.extend_from_slice(&[0xab; 32]);
         expected.extend_from_slice(&[0x43, 0x0f, 0x42, 0x40, 0xf6]);

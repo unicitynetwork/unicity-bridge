@@ -1,8 +1,8 @@
 /**
  * Wallet façade (06 §W0). The only surface Sphere calls — verify the manifest
  * loader's integrity-pin, the bridge-in plan derivation, and that the loaded
- * plugin's identifiers/configHash match the frozen Nile deployment
- * (`deployments/nile/nile-usdt.json`, cross-stack freeze).
+ * plugin's identifiers/configHash match the frozen Sepolia deployment
+ * (`deployments/sepolia/sepolia-usdc.json`, cross-stack freeze).
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -18,20 +18,20 @@ import {
   buildBridgeRegistry,
   bridgeAssetKey,
   loadBridges,
-  NILE_USDT_BRIDGE,
+  SEPOLIA_USDC_BRIDGE,
   MAX_UINT256,
 } from '../src/wallet/index.js';
-import { MockTronRpc } from '../src/cli/scenario.js';
+import { MockEvmRpc } from '../src/cli/scenario.js';
 
 function frozen(): any {
-  const url = new URL('../../../deployments/nile/nile-usdt.json', import.meta.url);
+  const url = new URL('../../../deployments/sepolia/sepolia-usdc.json', import.meta.url);
   return JSON.parse(readFileSync(url, 'utf8'));
 }
 
-const deps = () => ({ rpc: new MockTronRpc(null, 0n) });
+const deps = () => ({ rpc: new MockEvmRpc(null, 0n) });
 
-test('loadBridges resolves the Nile manifest (internal consistency + stable ids)', () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
+test('loadBridges resolves the Sepolia manifest (internal consistency + stable ids)', () => {
+  const [loaded] = loadBridges(SEPOLIA_USDC_BRIDGE, deps());
   const c = frozen().config;
 
   // tokenType/coinId/asset are asset-derived — stable across vault redeploys, so
@@ -42,31 +42,31 @@ test('loadBridges resolves the Nile manifest (internal consistency + stable ids)
 
   // The integrity pin: the derived configHash equals the manifest's declared one
   // (loadBridges throws otherwise) — the live 39048 vault (integrity pin).
-  assert.equal(toHex(loaded.configHash), NILE_USDT_BRIDGE.configHash, 'configHash internal-consistent');
+  assert.equal(toHex(loaded.configHash), SEPOLIA_USDC_BRIDGE.configHash, 'configHash internal-consistent');
   assert.equal(loaded.bridgeConfig.reasonTag, 39048n, 'reason_tag 39048');
 });
 
 test('loadBridges rejects a manifest whose configHash does not match its fields', () => {
-  const bad = { ...NILE_USDT_BRIDGE, configHash: '00'.repeat(32) };
+  const bad = { ...SEPOLIA_USDC_BRIDGE, configHash: '00'.repeat(32) };
   assert.throws(() => loadBridges(bad, deps()), /configHash mismatch/);
 });
 
 test('loadBridges rejects a tokenTypeHex that does not match (integrity pin)', () => {
-  const bad = { ...NILE_USDT_BRIDGE, tokenTypeHex: 'ab'.repeat(32) };
+  const bad = { ...SEPOLIA_USDC_BRIDGE, tokenTypeHex: 'ab'.repeat(32) };
   assert.throws(() => loadBridges(bad, deps()), /tokenTypeHex mismatch/);
 });
 
-test('loadBridges rejects a chainRef that disagrees with the Tron chainId (integrity pin)', () => {
-  const bad = { ...NILE_USDT_BRIDGE, chainRef: 'tron:0xdeadbeef' };
+test('loadBridges rejects a chainRef that disagrees with the EVM chainId (integrity pin)', () => {
+  const bad = { ...SEPOLIA_USDC_BRIDGE, chainRef: 'eip155:1' };
   assert.throws(() => loadBridges(bad, deps()), /chainRef mismatch/);
 });
 
 test('registry indexes a bridge by family+chain+asset key / coinId / tokenType', () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
+  const [loaded] = loadBridges(SEPOLIA_USDC_BRIDGE, deps());
   const registry = buildBridgeRegistry([loaded]);
   const key = bridgeAssetKey(loaded);
 
-  assert.ok(key.startsWith('tron:0xcd8690dc:'), 'key carries family+chain (chainRef)');
+  assert.ok(key.startsWith('eip155:11155111:'), 'key carries family+chain (chainRef)');
   assert.equal(registry.byKey(key), loaded, 'byKey resolves');
   assert.equal(registry.byCoinId(loaded.plugin.coinIdHex.toUpperCase()), loaded, 'byCoinId is case-insensitive');
   assert.equal(registry.byTokenType(loaded.plugin.tokenTypeHex), loaded, 'byTokenType resolves');
@@ -74,12 +74,12 @@ test('registry indexes a bridge by family+chain+asset key / coinId / tokenType',
 });
 
 test('registry rejects two manifests describing the same family+chain+asset', () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
+  const [loaded] = loadBridges(SEPOLIA_USDC_BRIDGE, deps());
   assert.throws(() => buildBridgeRegistry([loaded, loaded]), /Duplicate bridge/);
 });
 
 test('buildBridgeInPlan derives tokenId + recipientCommitment + the unsigned calls', async () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
+  const [loaded] = loadBridges(SEPOLIA_USDC_BRIDGE, deps());
   const owner = SignaturePredicate.create(SigningService.generate().publicKey);
   const ownerCbor = EncodedPredicate.fromPredicate(owner).toCBOR();
 
@@ -112,7 +112,7 @@ test('buildBridgeInPlan derives tokenId + recipientCommitment + the unsigned cal
 });
 
 test('buildBridgeInPlan(recipientPubkey) commits to SignaturePredicate(pubkey)', async () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
+  const [loaded] = loadBridges(SEPOLIA_USDC_BRIDGE, deps());
   const pubkey = SigningService.generate().publicKey;
   // The façade must commit to exactly the predicate the engine mints to.
   const expected = toHex(
@@ -128,7 +128,7 @@ test('buildBridgeInPlan(recipientPubkey) commits to SignaturePredicate(pubkey)',
 });
 
 test('buildBridgeInPlan honors a one-time max approve', async () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
+  const [loaded] = loadBridges(SEPOLIA_USDC_BRIDGE, deps());
   const owner = SignaturePredicate.create(SigningService.generate().publicKey);
   const plan = await buildBridgeInPlan({
     plugin: loaded.plugin,
@@ -141,14 +141,8 @@ test('buildBridgeInPlan honors a one-time max approve', async () => {
   assert.equal(plan.lock.parameters[0].value, '1');
 });
 
-test('the Nile manifest is disabled: Tron cannot settle a return under its 80 ms limit', () => {
-  assert.match(NILE_USDT_BRIDGE.disabledReason ?? '', /80 ms/);
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
-  assert.equal(loaded.manifest.disabledReason, NILE_USDT_BRIDGE.disabledReason);
-});
-
 test('buildBridgeInPlan refuses an amount the mint cannot carry before any transaction is built', async () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
+  const [loaded] = loadBridges(SEPOLIA_USDC_BRIDGE, deps());
   const owner = SignaturePredicate.create(SigningService.generate().publicKey);
   const plan = (amount: bigint) =>
     buildBridgeInPlan({

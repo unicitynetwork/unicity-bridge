@@ -22,7 +22,7 @@ import {
   type BridgePlugin,
 } from '../index.js';
 
-export class MockTronRpc implements SourceChainRpc {
+export class MockEvmRpc implements SourceChainRpc {
   public constructor(
     public txInfo: SourceTxInfo | null,
     public tip: bigint,
@@ -65,7 +65,7 @@ export const DEMO_NONCE = 7n;
 export interface DemoBuild {
   plugin: BridgePlugin;
   certifiedTx: CertifiedMintTransaction;
-  rpc: MockTronRpc;
+  rpc: MockEvmRpc;
   tokenIdHex: string;
 }
 
@@ -92,7 +92,7 @@ export async function buildDemo(
   const tip = overrides.tip ?? blockNumber + BigInt(confirmations);
 
   // Build a probe plugin only to learn the normalized lock-contract hex.
-  const probe = createBridgePlugin(config, { rpc: new MockTronRpc(null, 0n) });
+  const probe = createBridgePlugin(config, { rpc: new MockEvmRpc(null, 0n) });
 
   const defaultLog = makeLockLog(probe.resolvedConfig.lockContractHex, {
     nonce: DEMO_NONCE,
@@ -102,7 +102,7 @@ export async function buildDemo(
     recipientCommitment: recipientCommitmentBytes,
   });
   const logs = overrides.logs ? overrides.logs(defaultLog) : [defaultLog];
-  const rpc = new MockTronRpc({ blockNumber, success: true, logs }, tip);
+  const rpc = new MockEvmRpc({ blockNumber, success: true, logs }, tip);
   const plugin = createBridgePlugin(config, { rpc });
 
   let jData: BridgeLockJustification['data'] = {

@@ -33,7 +33,7 @@ SHA-256). The yellowpaper `appendix-bridging.tex` currently writes all hashes as
 Implementation consequence: the **circuit links keccak256** (e.g. `tiny-keccak`)
 alongside RustCrypto `sha2`; only the five vault-recomputed values use `K`, and
 `configHash` (keccak) is then fed into the nullifier (SHA-256), so the guest links
-both. TS has both via `@noble/hashes`; Solidity/TVM have `keccak256` natively and
+both. TS has both via `@noble/hashes`; Solidity have `keccak256` natively and
 SHA-256 at precompile `0x02`.
 
 ---
@@ -71,8 +71,7 @@ configHash = K(abi.encode(
   `packages/bridge-plugin/src/identifiers.ts`:
   `tokenType = SHA256("unicity-bridge:<family>:<chainId>:<assetEvmHex>")`,
   `coinId = SHA256("unicity-bridge-coin:<family>:<chainId>:<assetEvmHex>")`,
-  where `<family>` is the source chain's CAIP-2 namespace (`tron`, `eip155`;
-  since 2026-09-23, Tron values unchanged). Those derivations are frozen here
+  where `<family>` is the source chain's CAIP-2 namespace (`eip155`). Those derivations are frozen here
   too (they feed `config`).
 
 ### 2.1 The bridged token's value payload (CHANGED 2026-09-18; `BRIDGE_PROTO_VERSION = 2` since 2026-09-21)

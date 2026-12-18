@@ -15,13 +15,12 @@ BFT-certified, single-spend p2p objects?
 People say "bridging is slow and expensive." Those are two different costs on
 two different legs, and conflating them leads to the wrong fix.
 
-### 1a. Bridge-IN latency (Tron/Ethereum → Unicity)
+### 1a. Bridge-IN latency (Ethereum → Unicity)
 
 To accept a deposit *trustlessly*, the receiver must wait for the **source
 chain** to be final, because a reorg could un-lock the asset after the Unicity
 token is already minted and circulating.
 
-- Tron: ~19 SR blocks ≈ **~57 s** to irreversibility.
 - Ethereum L1: 2 epochs ≈ **~12.8 min**.
 - An L2 deposit that needs L1 finality: tens of minutes.
 
@@ -36,14 +35,12 @@ problem on the way in.
 > reorgeable deposit. Every "instant" bridge fixes it the same way: somebody
 > *takes the reorg risk for a fee* (§5a). There is no cryptographic shortcut.
 
-### 1b. Bridge-OUT cost (Unicity → Tron)
+### 1b. Bridge-OUT cost (Unicity → EVM)
 
-A Tron contract must be convinced a Unicity token was **burned** with a reason
-committing to the withdrawal. The fully-trustless ways to do that on the TVM are
-either non-scaling (re-verify the token's whole history + BFT certs on-chain;
-cost grows with token age) or not-yet-available (zk-compress the history; no
-Rust/zkVM SDK for Unicity yet). See `BRIDGE_BACK.md`. So today bridge-out is
-"prohibitively expensive" exactly as you observed.
+An EVM contract must be convinced a Unicity token was burned with a reason
+committing to the withdrawal. The implemented validity-proof return path
+compresses the token history into a Groth16 proof; see `ZK_BACK3.md`. This note
+explores the broader trade-offs in latency, verification cost, and trust.
 
 ### 1c. The asymmetry that everyone misses
 
@@ -52,8 +49,8 @@ lever:
 
 | | Source finality | "Did it happen?" proof |
 |---|---|---|
-| **Tron → Unicity** | probabilistic, slow (must wait K) | a Tron event, re-checkable by anyone over RPC (cheap on the *verifier*, but the verifier is a full Unicity participant) |
-| **Unicity → Tron** | **instant BFT finality** — the burn carries a `UnicityCertificate`; there is nothing to "wait out" | a burn proof that is **self-contained and offline-verifiable**, but the *consumer* (a TVM contract) is too weak to check it cheaply |
+| **EVM → Unicity** | probabilistic, slow (must wait K) | an EVM event, re-checkable by anyone over RPC (cheap on the *verifier*, but the verifier is a full Unicity participant) |
+| **Unicity → EVM** | **instant BFT finality** — the burn carries a `UnicityCertificate`; there is nothing to "wait out" | a burn proof that is **self-contained and offline-verifiable**, but the *consumer* (an EVM contract) is too weak to check it cheaply |
 
 So bridge-out has **no source-finality wait at all** — the entire cost is
 "translate a Unicity burn into something a dumb contract will accept." That is a
@@ -67,10 +64,10 @@ where committee/optimistic/zk designs live.
 Every model is a point on a line from "verify everything yourself" to "trust a
 named party." The honest framing is *what does each failure mode cost you*.
 
-| Model | L1 cost (Tron) | Latency | Trust assumption | If the trusted part fails |
+| Model | L1 cost (EVM) | Latency | Trust assumption | If the trusted part fails |
 |---|---|---|---|---|
 | **Self-verify (light client / re-check RPC)** | n/a for in; very high for out | source finality | none | — (trustless) |
-| **zk validity proof** | low–med (Groth16 on TVM) | proving time | soundness of the proof system | — (trustless) |
+| **zk validity proof** | low–med (Groth16 on EVM) | proving time | soundness of the proof system | — (trustless) |
 | **Optimistic + fraud proof** | low | challenge window | ≥1 honest watcher online | safe unless *also* no honest watcher in-window |
 | **Committee / m-of-n multisig** | low (1 sig set) | low | m-of-n don't collude | quorum collusion ⇒ theft |
 | **MPC / threshold sig** | lowest (1 sig) | low | same quorum, cheaper on-chain | quorum collusion ⇒ theft |
@@ -126,7 +123,7 @@ responsibility a bridge committee normally carries.
 
 A `UnicityCertificate` is BFT-final the moment it exists. Bridge-OUT has **zero
 source-finality latency** (cf. §1c). The only latency is committee/relayer
-round-trip + Tron inclusion — seconds, not the minutes a probabilistic chain
+round-trip + EVM inclusion — seconds, not the minutes a probabilistic chain
 forces.
 
 ### P4 — Permissionless mint keyed to `tokenId`, value is freely p2p
@@ -154,14 +151,14 @@ trustless light client.
 
 Mapping each leg:
 
-- **Bridge-IN (Tron → Unicity).** Unicity already has something *better* than a
-  DVN set here: each recipient is *its own verifier* — it re-checks the Tron lock
+- **Bridge-IN (EVM → Unicity).** Unicity already has something *better* than a
+  DVN set here: each recipient is *its own verifier* — it re-checks the EVM lock
   event over RPC (`MINT_REASON.md`). A DVN set would only add the ability to
   **skip the finality wait by trusting attestors** — i.e., trade trust for
   latency. The cleaner answer to the latency problem is LP-fronting (§5a), which
   buys instant UX *without* the recipient trusting anyone.
-- **Bridge-OUT (Unicity → Tron).** This maps onto the DVN model *exactly*: the
-  Tron `unlock` contract is the receiving endpoint; the DVN set attests the burn;
+- **Bridge-OUT (Unicity → EVM).** This maps onto the DVN model *exactly*: the
+  EVM `unlock` contract is the receiving endpoint; the DVN set attests the burn;
   `unlock` checks the quorum signature. This is precisely the
   "committee/multisig receipt" row in `BRIDGE_BACK.md`. LayerZero's contribution
   is the **engineering pattern**: per-asset configurable required/optional
@@ -187,7 +184,7 @@ that risk to a party who is paid to take it and who has no claim on the user:
 
 1. Recipient requests N units of the bridged asset.
 2. A **liquidity provider** (permissionless, competitive) observes the user's
-   Tron lock *as soon as it's in a block* (pre-finality) and immediately
+   EVM lock *as soon as it's in a block* (pre-finality) and immediately
    **transfers/splits N units from its existing inventory** of already-bridged,
    already-final tokens to the recipient. This is an ordinary Unicity p2p
    transfer: **instant, final, and fully trustless from the recipient's side** —
@@ -206,10 +203,10 @@ that risk to a party who is paid to take it and who has no claim on the user:
 
 ### 5b. Bridge-OUT: optimistic committee receipt (DVN set + challenge window)
 
-For Unicity → Tron, ship the committee model but make it optimistic:
+For Unicity → EVM, ship the committee model but make it optimistic:
 
 1. Holder burns the token to a `BurnPredicate` whose reason commits to
-   `{chainId, tronRecipient, lockNonce, amount}` (already in `BRIDGE_BACK.md`).
+   `{chainId, recipient, lockNonce, amount}` (already in `BRIDGE_BACK.md`).
 2. A **relayer** posts the withdrawal to `UnicityLock` along with an **m-of-n
    committee signature** over `{nonce, recipient, amount, burnStateId}`. The
    committee signs only after each member ran `Token.verify` on the burn — which,
@@ -224,7 +221,7 @@ For Unicity → Tron, ship the committee model but make it optimistic:
 - **Latency:** seconds to sign + the challenge window. Drop the window for a
   pure m-of-n receipt if you want sub-minute finality and accept the stronger
   trust assumption — make it a **per-asset config knob** (LayerZero-style).
-- **Cost:** one signature-set verification on the TVM, constant in token age.
+- **Cost:** one signature-set verification on the EVM, constant in token age.
 - **Compromise / failure mode:** with the window, theft requires
   *quorum collusion* **and** *no honest watcher files in time* — much weaker than
   plain multisig. Liveness still depends on the committee (it can stall, not

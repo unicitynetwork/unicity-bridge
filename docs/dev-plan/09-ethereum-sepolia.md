@@ -1,11 +1,9 @@
 # 09 — Ethereum Sepolia deployment
 
+Tron support was removed; the last state is tag `pre-tron-removal`.
+
 This records the earlier Sepolia USDC deployment. Follow the
 [EVM deployment and release checks](../OPERATIONS.md#9-procedures) for protocol 5.
-
-Why, what was checked, and how the vault is deployed on Ethereum Sepolia
-against Circle's USDC. The Tron material (`contracts/tron`, `deployments/nile`,
-the Nile scripts and docs) stays in place; nothing here replaces it.
 
 ## The asset: USDC
 
@@ -21,14 +19,6 @@ Tether's USDT and Circle's USDC natively, and the vault takes either.
 
 ## Why Ethereum
 
-Tron bounds a transaction by CPU time as well as energy. Mainnet and Shasta
-have always allowed 80 ms; Nile allowed 160 ms until proposal 20699 lowered it
-to 80 ms on 2026-09-08. The SP1 Groth16 verification needs more than 80 ms on
-java-tron's pure-Java bn128 pairing precompile, so no batch can settle on any
-Tron network (OPERATIONS.md §10). The fix on Tron's side, a native pairing
-implementation, was closed unmerged in May 2026 (java-tron PR 5507) and its
-replacement (issue 6374) has no release or date.
-
 The EVM bounds execution by gas only. The vault is plain Solidity, compiled and
 unit-tested under Hardhat's EVM since the start, and Succinct deploys the same
 SP1 v6.1.0 Groth16 verifier behind a gateway on Ethereum, Sepolia, Arbitrum One,
@@ -37,7 +27,7 @@ as its `IProofVerifier`.
 
 ## Check 1 — the published proof verifies on Sepolia (2026-09-23)
 
-`node scripts/verify-onchain-eth.js` (from `contracts/tron`) calls
+`node scripts/verify-onchain-eth.js` (from `contracts/evm`) calls
 `verifyProof(vkey, publicValues, proofBytes)` with
 `protocol/vectors/proof/b1-groth16.json` as a free `eth_call`:
 
@@ -48,13 +38,11 @@ as its `IProofVerifier`.
 
 A flipped proof byte and a flipped public-values byte are both rejected on both
 targets. The round trip includes the network; Sepolia's block gas limit is 60M
-and there is no time bound. On Nile the same call cost 218,165 energy in July and
-times out since September.
+and there is no separate CPU time bound.
 
 Addresses come from `sp1-contracts/contracts/deployments/11155111.json`. The
 gateway routes on the first four bytes of the proof (`0x4388a21c` for v6.1.0),
-so a proof from our v6.3.1 prover, which the July Nile settlement verified with
-the vendored v6.1.0 contract, takes the same route.
+so a proof from the v6.3.1 prover takes the same route.
 
 ## Check 2 — full procedure rehearsed on a local Hardhat node (2026-09-23)
 
@@ -64,16 +52,15 @@ vendored verifier standing in for the gateway (chain 31337, Hardhat account 0):
 | Step | Gas | Note |
 |---|---:|---|
 | `verifier` (vendored SP1Verifier, rehearsal only) | 1,543,132 | Sepolia uses the gateway instead |
-| `mock-asset` (MockTRC20, 6 decimals, open mint) | 479,716 | rehearsal only; Sepolia uses Circle's USDC |
-| `vault <asset> <vkey>` | 1,470,460 | Nile v2 cost 1,348,988 energy |
+| `mock-asset` (MockERC20, 6 decimals, open mint) | 479,716 | rehearsal only; Sepolia uses Circle's USDC |
+| `vault <asset> <vkey>` | 1,470,460 |  |
 | `allow-trust-base <vault> <hash>` | 47,825 | testnet2 hash `0x72a67260…` |
 | `lock-smoke`: approve | 44,123 | |
-| `lock-smoke`: lock | 126,692 | Nile: 125,734 energy |
+| `lock-smoke`: lock | 126,692 |  |
 
 `freeze <vault>` printed the deployment record and
 `bridge-return-host emit-config` reproduced its `config_hash`, `token_type` and
-`coin_id` byte for byte (the same binary reproduces the Nile v2 hash
-`0xfa77a13a…`).
+`coin_id` byte for byte.
 
 `fulfill-probe` calls `fulfillBatch` with the published bundle as a free call.
 Against a vault whose `VKEY` is the current guest key it reverts inside the
@@ -84,15 +71,14 @@ stopped it, as it must for a bundle proven for another vault.
 
 ## Procedure
 
-From `contracts/tron`, after `npm run build`. The repo-root `.env` holds the
+From `contracts/evm`, after `npm run build`. The repo-root `.env` holds the
 `ETH_*` variables listed in `.env.example`; `process.env` overrides it.
 
 1. `node scripts/verify-onchain-eth.js` must print two `VERIFIED` lines.
 2. Request 20 USDC for the deployer at faucet.circle.com (`ETH_ASSET` is
    Circle's contract).
 3. `node scripts/deploy-eth.js vault $ETH_ASSET <vkey>` with the vkey
-   from `sp1-vkey.json` (the key of the guest the service proves with; the
-   same key the Nile v2 vault carries). Put the address in `ETH_VAULT`.
+   from `sp1-vkey.json` (the key of the guest the service proves with). Put the address in `ETH_VAULT`.
 4. `node scripts/deploy-eth.js allow-trust-base <vault> $(bridge-return-host emit-trust-base-hash bft-trustbase.testnet2.json)`.
 5. `node scripts/deploy-eth.js lock-smoke <vault> $ETH_ASSET` for one
    Lock event and a stored `lockDigest`; it approves and locks 1 USDC the
@@ -114,37 +100,7 @@ and its key, the trust base, the protocol vectors. The token transfer helpers
 already require only no-revert, which covers Ethereum USDT's void return; the
 explicit gas stipend on the transfer call is harmless on the EVM.
 
-The token type and coin id derivations now take the chain family, the CAIP-2
-namespace (`unicity-bridge:<family>:<chainId>:<asset>`, interop §2): `tron`
-for the Nile deployments, whose values are unchanged, and `eip155` here. The
-guest reads both values from the config as opaque bytes, so the label is a
-host, plugin and script matter with no new key. The first Sepolia vault
-(`0x5153EE37…`) was deployed under the inherited `tron` label and is written
-off with the 1 USDC it holds; the deployment records carry `chain_family`.
-
-Still Tron-only and needed before a Sepolia burn can settle end to end:
-`relayer.js` (TronWeb transport, TronGrid events, fee limit), the service's
-`TRON_GRID_URL` and events command, and the plugin's RPC client, address
-handling, signer, providers and explorer links. The lock-event decoder and the
-mint-justification verifier already work on keccak topics and 20-byte
-addresses. `bridge-core` and the wallet's bridge module were built for a second
-chain family; the manifest union gets an `eip155` variant and the wallet gets a
-second asset folder.
-
 ## The return service on an Ethereum-family chain
-
-The service reaches its chain through three shell commands (events, submit,
-simulate). `contracts/tron/scripts/relayer-eth.js` implements them with
-ethers, reading `ETH_RPC_URL`, `ETH_SK`, `ETH_VAULT` and
-`ETH_VAULT_DEPLOY_BLOCK` from `.env`, next to the Tron `relayer.js`; the
-container and `run-return-service.sh` pick one by `BRIDGE_RELAYER`.
-`events` scans `BatchFulfilled` and `Released` from the deploy block in
-10,000-block windows and prints the S2 log with the live `spentRoot`; `scan`
-rebuilds the accumulator with the host binary and compares; `settle --stdin`
-submits `fulfillBatch` and prints the txid, with a `require` string or the
-verifier's custom error name on stderr so the service's `stale root` rebase
-keys on the same text as on Tron; `simulate --stdin` static-calls each leaf's
-transfer from the vault.
 
 `test/relayer-eth.test.js` runs the relayer against the vault bytecode on the
 in-process network: a mocked-proof batch settles, the log reproduces it, a
@@ -153,9 +109,6 @@ simulation names a leaf whose payout exceeds the balance. Against the live
 vault on 2026-09-23, `events` reported no batches and root zero, `scan`
 reported synced, and `simulate` rejected an oversize leaf with USDC's
 `ERC20: transfer amount exceeds balance`.
-
-`docker-compose.yml` defaults to the Sepolia deployment and `relayer-eth.js`;
-the Tron variables stay for the disabled Nile deployment.
 
 ## First real settlement on Ethereum (2026-09-23)
 
@@ -187,29 +140,6 @@ the killed first attempt.
 
 ## The wallet meanwhile
 
-The Nile manifest carries a `disabledReason` (a new optional field on
-`BridgeManifestBase`). The wallet still lists Tron and its USDT, shows the
-reason on the asset row, and refuses to start a lock or a burn for it: a burn
-of a Tron-backed token could not settle and would strand the funds. Tokens
-already held keep their verifier and stay visible. The row becomes active
-again by removing the field from the manifest.
-
-The plugin is `@unicitylabs/bridge-plugin` since 2026-09-23 (it was
-`bridge-plugin-tron-usdt`): one package, a `tron` and an `eip155` family
-behind five neutral seams (`SourceChainRpc`, `ConstantCaller`, `SourceSigner`,
-the `BridgeManifest` union, `ChainFamilyAdapter`), one lock justification, one
-verifier, one source adapter and one manifest loader. The Ethereum family adds
-a JSON-RPC client, an EIP-1193 (MetaMask) signer that switches the wallet to
-the bridge's chain, Etherscan links and `0x` address validation. The wallet
-lists the Sepolia USDC asset from `assets/evm-usdc` next to the disabled Tron
-one, both through the shared assets-out side in `assets/out.ts`. Every bridged
-asset shares the lock tag, and the SDK registers one mint-justification
-verifier per tag, so the wallet's bridge module registers the assets' plugins
-merged (`mergeBridgeTokenPlugins`): one `BridgeMintJustificationVerifier` that
-reads the justification's chain and vault and hands the check to the bridge
-that owns them. Registering them separately made the token engine fail to
-build, which surfaced in the wallet as "payments requires the v2 token engine".
-
 A bridged token is only as good as its lock's finality: any receiver
 re-verifies the lock and rejects a token short of the manifest's
 confirmations, and a rejected delivery is never retried. The first Sepolia
@@ -223,11 +153,6 @@ place of Send, and an amount send of a coin with a held token is refused.
 A source chain that cannot be read holds the token as well.
 
 ## Live deployment (2026-09-23, v2)
-
-Deployed from `0x2B00d708fc777F174A248B9bE01c8E8379d69Caf` after it received
-0.05 Sepolia ETH. The record is `deployments/sepolia/sepolia-usdc.json`. A
-first vault the same day (`0x5153EE37…`, tx `0xfa154a7a…`, block 11764606)
-used the `tron` derivation label and was superseded within the hour.
 
 | Item | Sepolia |
 |---|---|

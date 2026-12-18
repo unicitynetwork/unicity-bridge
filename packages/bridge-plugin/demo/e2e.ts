@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * Real end-to-end bridge demo: Tron Nile testnet  ->  Unicity testnet2.
+ * Real end-to-end bridge demo: Ethereum Sepolia testnet  ->  Unicity testnet2.
  *
- *   1. deploy   — deploy MockTRC20 (USDT) + MockProofVerifier + UnicityBridgeVault
- *   2. lock     — approve + vault.lock() USDT (stores lockDigest -> bridge-back-ready),
+ *   1. attach   — select a deployed EVM vault and its ERC20 asset
+ *   2. lock     — approve + vault.lock() USDC (stores lockDigest -> bridge-back-ready),
  *                 committing to a Unicity tokenId+recipient
- *   3. wait     — wait for Tron source finality (K confirmations)
- *   4. mint     — mint the bridged Unicity token (verifies the lock vs. live Nile)
+ *   3. wait     — wait for EVM source finality (K confirmations)
+ *   4. mint     — mint the bridged Unicity token (verifies the lock vs. live Sepolia)
  *   5. transfer — transfer the token to a second Unicity owner
- *   6. verify   — receiver re-verifies the token (re-checks the Tron lock proof)
+ *   6. verify   — receiver re-verifies the token (re-checks the EVM lock proof)
  *
  * Each step persists to demo/.demo-state.json so the flow can be driven one
  * command at a time from a shell. See ../DEMO.md.
@@ -47,20 +47,11 @@ import {
   BridgeLockJustification,
   type BridgeAssetConfig,
 } from '../src/index.js';
-import { readEnv, requireTronKey } from './env.js';
+import { readEnv, requireEthKey } from './env.js';
 import { loadState, requireState, saveState, type DemoState } from './state.js';
-import {
-  deployContract,
-  encodeVaultCtor,
-  getNowBlock,
-  makeTronWeb,
-  MOCK_PROOF_VERIFIER,
-  MOCK_TRC20,
-  sendMethod,
-  toEvmHex,
-  UNICITY_BRIDGE_VAULT,
-  waitForReceipt,
-} from './tron.js';
+import { Contract, JsonRpcProvider, NonceManager, Wallet } from 'ethers';
+import { toEvmAddressHex } from '../src/index.js';
+import { evmExplorerTxUrl } from '../src/evm/presentation.js';
 
 const env = readEnv();
 
@@ -68,27 +59,27 @@ function log(msg = ''): void {
   process.stdout.write(msg + '\n');
 }
 
-function nileTx(txid: string): string {
-  return `https://nile.tronscan.org/#/transaction/${txid}`;
+function sourceTx(txid: string): string {
+  return evmExplorerTxUrl(env.ethChainId, txid);
 }
 
 /**
- * Build the bridge plugin against the live Nile node. `confirmations` is the
+ * Build the bridge plugin against the live Sepolia node. `confirmations` is the
  * finality threshold this party enforces: the minter passes 0 (it trusts its
  * own lock — being in a block is enough), an independent verifier passes K.
  */
 function bridgePlugin(state: DemoState, confirmations: number): ReturnType<typeof createBridgePlugin> {
-  const tron = requireState(state, 'tron', 'deploy');
+  const evm = requireState(state, 'evm', 'attach');
   const config: BridgeAssetConfig = {
-    chainId: tron.chainId,
-    lockContract: tron.lockEvmHex,
-    assetContract: tron.assetEvmHex,
+    family: 'eip155',
+    chainId: evm.chainId,
+    lockContract: evm.lockEvmHex,
+    assetContract: evm.assetEvmHex,
     confirmations,
     decimals: 6,
-    rpcUrl: env.tronRpc,
-    apiKey: env.tronApiKey,
+    rpcUrl: evm.rpcUrl,
   };
-  // Real HTTP Tron RPC (no mock); value read from the token's bridge data.
+  // Real EVM JSON-RPC (no mock); value read from the token's bridge data.
   return createBridgePlugin(config);
 }
 
@@ -122,109 +113,45 @@ function unicityClient(): StateTransitionClient {
 }
 
 // ---------------------------------------------------------------------------
-// 1. deploy
+// 1. attach to a deployed EVM vault
 // ---------------------------------------------------------------------------
-async function deploy(state: DemoState): Promise<void> {
-  const key = requireTronKey(env);
-  const tronWeb = makeTronWeb(env, key);
-  const deployer = tronWeb.defaultAddress.base58 as string;
-  log(`Deployer: ${deployer}  (chainId ${env.tronChainId})`);
-  log(`RPC: ${env.tronRpc}\n`);
-
-  log('Deploying MockTRC20 (USDT stand-in)...');
-  const asset = await deployContract(tronWeb, MOCK_TRC20(), 'MockTRC20', []);
-  log(`  asset (USDT) = ${asset.base58}  ${nileTx(asset.txid)}`);
-
-  // Bridge-in routes through the current contract, UnicityBridgeVault, so the
-  // deposit also stores lockDigest (making it bridge-back-able). lock() and the
-  // Lock event are identical to the old UnicityLock. The mock verifier is unused
-  // by lock() (only fulfillBatch verifies proofs).
-  log('Deploying MockProofVerifier...');
-  const verifier = await deployContract(tronWeb, MOCK_PROOF_VERIFIER(), 'MockProofVerifier', []);
-  log(`  verifier     = ${verifier.base58}  ${nileTx(verifier.txid)}`);
-
-  log('Deploying UnicityBridgeVault(cfg, verifier, vkey, admin, pull=false)...');
-  const ctor = encodeVaultCtor({
-    chainId: env.tronChainId,
-    assetEvm: asset.evmHex,
-    verifierEvm: verifier.evmHex,
-    adminEvm: toEvmHex(tronWeb, deployer),
-    pullPayments: false,
-  });
-  const lock = await deployContract(tronWeb, UNICITY_BRIDGE_VAULT(), 'UnicityBridgeVault', [], ctor);
-  log(`  vault (lock) = ${lock.base58}  ${nileTx(lock.txid)}`);
-
-  // Fund the deployer with USDT so it can lock.
-  const fundAmount = env.amount * 10n;
-  log(`Minting ${fundAmount} test-USDT to deployer...`);
-  const mintTxid = await sendMethod(tronWeb, MOCK_TRC20().abi, asset.base58, 'mint', [deployer, fundAmount.toString()]);
-  await waitForReceipt(tronWeb, mintTxid);
-  log(`  mint tx      = ${nileTx(mintTxid)}\n`);
-
-  state.tron = {
-    chainId: env.tronChainId,
-    rpcUrl: env.tronRpc,
-    deployerBase58: deployer,
-    deployerEvmHex: toEvmHex(tronWeb, deployer),
-    assetBase58: asset.base58,
-    assetEvmHex: asset.evmHex,
-    lockBase58: lock.base58,
-    lockEvmHex: lock.evmHex,
-    deployTxids: { asset: asset.txid, lock: lock.txid, mint: mintTxid },
-  };
-  saveState(state);
-
-  const plugin = bridgePlugin(state, env.confirmations);
-  log('Bridged-asset identifiers (deterministic from chainId + asset):');
-  log(`  TokenType = ${plugin.tokenTypeHex}`);
-  log(`  coinId    = ${plugin.coinIdHex}`);
-  log('\n✔ deploy complete.');
+async function sourceSigner() {
+  const provider = new JsonRpcProvider(env.ethRpc);
+  if ((await provider.getNetwork()).chainId !== BigInt(env.ethChainId)) {
+    throw new Error('RPC chain id differs from ETH_CHAIN_ID');
+  }
+  return new NonceManager(new Wallet(requireEthKey(env), provider));
 }
 
-// ---------------------------------------------------------------------------
-// 1b. attach (use an already deployed vault + real asset instead of deploying)
-// ---------------------------------------------------------------------------
 async function attach(state: DemoState): Promise<void> {
-  const key = requireTronKey(env);
-  const vaultBase58 = process.env.TRON_VAULT;
-  const assetBase58 = process.env.TRON_USDT;
-  if (!vaultBase58 || !assetBase58) {
-    throw new Error('attach needs TRON_VAULT and TRON_USDT (base58 addresses of the deployed vault and its asset).');
+  const vault = process.env.ETH_VAULT;
+  const asset = process.env.ETH_ASSET;
+  if (!vault || !asset) throw new Error('attach needs ETH_VAULT and ETH_ASSET');
+  const signer = await sourceSigner();
+  const lockEvmHex = toEvmAddressHex(vault);
+  const assetEvmHex = toEvmAddressHex(asset);
+  const contract = new Contract('0x' + lockEvmHex, ['function ASSET() view returns (address)'], signer);
+  if (toEvmAddressHex(await contract.ASSET()) !== assetEvmHex) {
+    throw new Error('ETH_ASSET does not match the vault asset');
   }
-  const tronWeb = makeTronWeb(env, key);
-  const deployer = tronWeb.defaultAddress.base58 as string;
-  log(`Depositor: ${deployer}  (chainId ${env.tronChainId})`);
-  log(`RPC: ${env.tronRpc}`);
-  log(`Attaching to vault ${vaultBase58} / asset ${assetBase58} (no deployment).`);
-  log('The depositor must already hold the asset (Nile faucet USDT) and TRX for fees.\n');
-
-  state.tron = {
-    chainId: env.tronChainId,
-    rpcUrl: env.tronRpc,
-    deployerBase58: deployer,
-    deployerEvmHex: toEvmHex(tronWeb, deployer),
-    assetBase58,
-    assetEvmHex: toEvmHex(tronWeb, assetBase58),
-    lockBase58: vaultBase58,
-    lockEvmHex: toEvmHex(tronWeb, vaultBase58),
-    deployTxids: { asset: '', lock: '', mint: '' },
-  };
+  delete state.intent;
+  delete state.lock;
+  delete state.mint;
+  delete state.transfer;
+  state.evm = { chainId: env.ethChainId, rpcUrl: env.ethRpc, depositor: await signer.getAddress(), assetEvmHex, lockEvmHex };
   saveState(state);
-
   const plugin = bridgePlugin(state, env.confirmations);
-  log('Bridged-asset identifiers (deterministic from chainId + asset):');
-  log(`  TokenType = ${plugin.tokenTypeHex}`);
-  log(`  coinId    = ${plugin.coinIdHex}`);
-  log('\n✔ attach complete.');
+  log(`Attached to vault 0x${lockEvmHex}; TokenType ${plugin.tokenTypeHex}; coinId ${plugin.coinIdHex}`);
 }
 
 // ---------------------------------------------------------------------------
 // 2. lock
 // ---------------------------------------------------------------------------
 async function lock(state: DemoState): Promise<void> {
-  const key = requireTronKey(env);
-  const tron = requireState(state, 'tron', 'deploy');
-  const tronWeb = makeTronWeb(env, key);
+  const evm = requireState(state, 'evm', 'attach');
+  if (env.ethChainId !== evm.chainId || env.ethRpc !== evm.rpcUrl) throw new Error('EVM configuration changed; attach again');
+  const signer = await sourceSigner();
+  if (await signer.getAddress() !== evm.depositor) throw new Error('Signer changed; attach again');
 
   // Pick the Unicity token this deposit will fund, and its recipient.
   const recipientPriv = SigningService.generatePrivateKey();
@@ -242,32 +169,22 @@ async function lock(state: DemoState): Promise<void> {
   log(`  recipientCommitment    = ${toHex(recipientCommitmentBytes)}`);
   log(`  amount                 = ${env.amount} (6 decimals)\n`);
 
-  log(`Approving ${env.amount} USDT to lock contract...`);
-  const approveTxid = await sendMethod(tronWeb, MOCK_TRC20().abi, tron.assetBase58, 'approve', [
-    tron.lockBase58,
-    env.amount.toString(),
-  ]);
-  await waitForReceipt(tronWeb, approveTxid);
-  log(`  approve tx = ${nileTx(approveTxid)}`);
-
-  log('Calling lock(amount, tokenId, recipientCommitment)...');
-  const lockTxid = await sendMethod(tronWeb, UNICITY_BRIDGE_VAULT().abi, tron.lockBase58, 'lock', [
-    env.amount.toString(),
-    '0x' + toHex(tokenId.bytes),
-    '0x' + toHex(recipientCommitmentBytes),
-  ]);
-  const info = await waitForReceipt(tronWeb, lockTxid);
-  log(`  lock tx    = ${nileTx(lockTxid)}`);
-
-  // Locate the Lock event in the tx logs (topic0 == keccak256 of the signature).
-  const logIndex = info.log.findIndex(
-    (l) => l.address.toLowerCase() === tron.lockEvmHex && (l.topics[0] ?? '').toLowerCase() === LOCK_EVENT_TOPIC0,
+  const asset = new Contract('0x' + evm.assetEvmHex, ['function approve(address spender, uint256 amount) returns (bool)'], signer);
+  const vault = new Contract('0x' + evm.lockEvmHex, ['function lock(uint256 amount, bytes32 tokenId, bytes32 recipientCommitment)'], signer);
+  const approved = await asset.approve(await vault.getAddress(), env.amount);
+  if ((await approved.wait())?.status !== 1) throw new Error('Approve failed');
+  log(`  approve tx = ${sourceTx(approved.hash)}`);
+  const tx = await vault.lock(env.amount, '0x' + toHex(tokenId.bytes), '0x' + toHex(recipientCommitmentBytes));
+  const receipt = await tx.wait();
+  if (!receipt || receipt.status !== 1) throw new Error('Lock failed');
+  const lockTxid = tx.hash;
+  log(`  lock tx = ${sourceTx(lockTxid)}`);
+  const logIndex = receipt.logs.findIndex((l: { address: string; topics: readonly string[] }) =>
+    toEvmAddressHex(l.address) === evm.lockEvmHex && l.topics[0]?.toLowerCase() === '0x' + LOCK_EVENT_TOPIC0,
   );
-  if (logIndex < 0) {
-    throw new Error('Lock event not found in transaction logs.');
-  }
-  const nonce = BigInt('0x' + info.log[logIndex].topics[1]); // indexed nonce
-  log(`  block      = ${info.blockNumber}, logIndex = ${logIndex}, nonce = ${nonce}`);
+  if (logIndex < 0) throw new Error('Lock event not found in transaction logs');
+  const nonce = BigInt(receipt.logs[logIndex].topics[1]);
+  log(`  block = ${receipt.blockNumber}, logIndex = ${logIndex}, nonce = ${nonce}`);
 
   state.intent = {
     tokenIdHex: toHex(tokenId.bytes),
@@ -276,22 +193,23 @@ async function lock(state: DemoState): Promise<void> {
     recipientPrivKeyHex: toHex(recipientPriv),
     amount: env.amount.toString(),
   };
-  state.lock = { txid: lockTxid, blockNumber: info.blockNumber, logIndex, nonce: Number(nonce) };
+  state.lock = { txid: lockTxid, blockNumber: receipt.blockNumber, logIndex, nonce: nonce.toString() };
   saveState(state);
-  log('\n✔ lock complete. The USDT is locked and bound to this exact token + recipient.');
+  log('\n✔ lock complete. The USDC is locked and bound to this exact token + recipient.');
 }
 
 // ---------------------------------------------------------------------------
 // wait (OPTIONAL): watch source finality accrue. Not on the critical path —
 // the minter does not wait, and `verify` already retries until finality. This
-// is a read-only observation helper (no Tron key needed).
+// is a read-only observation helper (no EVM key needed).
 // ---------------------------------------------------------------------------
 async function wait(state: DemoState): Promise<void> {
   const lk = requireState(state, 'lock', 'lock');
-  const tronWeb = makeTronWeb(env);
-  log(`Watching confirmations on Tron (lock in block ${lk.blockNumber}; target ${env.confirmations})...`);
+  const evm = requireState(state, 'evm', 'attach');
+  const provider = new JsonRpcProvider(evm.rpcUrl);
+  log(`Watching confirmations on EVM (lock in block ${lk.blockNumber}; target ${env.confirmations})...`);
   for (;;) {
-    const tip = await getNowBlock(tronWeb);
+    const tip = await provider.getBlockNumber();
     const confs = tip - lk.blockNumber;
     log(`  tip ${tip}  (${confs}/${env.confirmations} confirmations)`);
     if (confs >= env.confirmations) {
@@ -306,7 +224,7 @@ async function wait(state: DemoState): Promise<void> {
 // 4. mint (Unicity)
 // ---------------------------------------------------------------------------
 async function mint(state: DemoState): Promise<void> {
-  const tron = requireState(state, 'tron', 'deploy');
+  const evm = requireState(state, 'evm', 'attach');
   const intent = requireState(state, 'intent', 'lock');
   const lk = requireState(state, 'lock', 'lock');
 
@@ -328,11 +246,11 @@ async function mint(state: DemoState): Promise<void> {
   const valueData = encodeBridgePaymentData(plugin.resolvedConfig.coinId, amount);
   const tokenType = new TokenType(plugin.resolvedConfig.tokenType);
 
-  // Mint reason = self-contained reference to the real Nile lock.
+  // Mint reason = self-contained reference to the real Sepolia lock.
   const justification = new BridgeLockJustification({
-    chainId: tron.chainId,
-    lockContract: fromHex(tron.lockEvmHex),
-    assetContract: fromHex(tron.assetEvmHex),
+    chainId: evm.chainId,
+    lockContract: fromHex(evm.lockEvmHex),
+    assetContract: fromHex(evm.assetEvmHex),
     txid: fromHex(lk.txid),
     logIndex: lk.logIndex,
     amount,
@@ -353,7 +271,7 @@ async function mint(state: DemoState): Promise<void> {
 
   const tb = await trustBase();
   const v = verificationStack(tb, mintJustificationVerifier);
-  log('Waiting for inclusion proof + checking the lock is in a block on Nile...');
+  log('Waiting for inclusion proof + checking the lock is in a block on Sepolia...');
   const certified = await mintTransaction.toCertifiedTransaction(
     tb,
     v.predicateVerifier,
@@ -375,7 +293,7 @@ async function mint(state: DemoState): Promise<void> {
   };
   saveState(state);
 
-  log('\n✔ mint complete. A real Unicity token now encapsulates the bridged USDT.');
+  log('\n✔ mint complete. A real Unicity token now encapsulates the bridged USDC.');
   log(`  tokenId  = ${intent.tokenIdHex}`);
   log(`  value    = ${decodeBridgePaymentData(valueData, plugin.resolvedConfig.coinId)} (coinId ${plugin.coinIdHex})`);
   log(`  token    = ${toHex(token.toCBOR()).slice(0, 64)}... (${toHex(token.toCBOR()).length / 2} bytes)`);
@@ -387,7 +305,7 @@ async function mint(state: DemoState): Promise<void> {
 async function transfer(state: DemoState): Promise<void> {
   const m = requireState(state, 'mint', 'mint');
   // token.transfer only checks the transfer proof — it does not re-run the mint
-  // justification — so the self-trusting owner needs no Tron finality here.
+  // justification — so the self-trusting owner needs no EVM finality here.
   const tb = await trustBase();
   const v = verificationStack(tb);
   const client = unicityClient();
@@ -429,7 +347,7 @@ async function transfer(state: DemoState): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// 6. verify (receiver re-checks everything, incl. the Tron lock)
+// 6. verify (receiver re-checks everything, incl. the EVM lock)
 // ---------------------------------------------------------------------------
 async function verify(state: DemoState): Promise<number> {
   const tr = requireState(state, 'transfer', 'transfer');
@@ -441,18 +359,18 @@ async function verify(state: DemoState): Promise<number> {
   const v = verificationStack(tb, mintJustificationVerifier);
   const token = await Token.fromCBOR(fromHex(tr.tokenCborHex));
 
-  log(`Receiver verifies from scratch (requires ${env.confirmations} confirmations on Tron)...`);
+  log(`Receiver verifies from scratch (requires ${env.confirmations} confirmations on EVM)...`);
   const deadline = Date.now() + env.verifyTimeoutMs;
   for (let attempt = 1; ; attempt++) {
-    // Re-running token.verify re-queries the live Nile node, so confirmations
+    // Re-running token.verify re-queries the live Sepolia node, so confirmations
     // grow between attempts until source finality is reached.
     const result = await token.verify(v.context);
     if (result.status === VerificationStatus.OK) {
       const value = decodeBridgePaymentData(token.genesis?.data ?? null, plugin.resolvedConfig.coinId);
       log('\n  ownership + history (Unicity)   : OK');
-      log('  mint reason (re-checked vs Nile): OK');
+      log('  mint reason (re-checked vs Sepolia): OK');
       log('\n✔ RECEIVED TOKEN VERIFIED.');
-      log(`  The token is genuinely backed by ${value} locked USDT on Tron Nile,`);
+      log(`  The token is genuinely backed by ${value} locked USDC on Ethereum Sepolia,`);
       log('  bound to this token id, and now owned by the receiver — no trusted bridge operator.');
       return 0;
     }
@@ -489,7 +407,7 @@ async function verify(state: DemoState): Promise<number> {
 // ---------------------------------------------------------------------------
 function summary(state: DemoState): void {
   log('Demo state:');
-  log(`  tron deployed : ${state.tron ? 'yes (' + state.tron.lockBase58 + ')' : 'no'}`);
+  log(`  vault attached : ${state.evm ? 'yes (0x' + state.evm.lockEvmHex + ')' : 'no'}`);
   log(`  locked        : ${state.lock ? 'yes (' + state.lock.txid + ')' : 'no'}`);
   log(`  minted        : ${state.mint ? 'yes' : 'no'}`);
   log(`  transferred   : ${state.transfer ? 'yes' : 'no'}`);
@@ -500,9 +418,6 @@ async function main(): Promise<void> {
   const state = loadState();
   let code = 0;
   switch (cmd) {
-    case 'deploy':
-      await deploy(state);
-      break;
     case 'attach':
       await attach(state);
       break;
@@ -526,8 +441,8 @@ async function main(): Promise<void> {
       break;
     default:
       log(`Unknown command: ${cmd}`);
-      log('Commands: deploy | attach | lock | mint | transfer | verify | status   (wait = optional finality watcher)');
-      log('  attach = use TRON_VAULT + TRON_USDT instead of deploying a fresh vault and mock asset');
+      log('Commands: attach | lock | mint | transfer | verify | status   (wait = optional finality watcher)');
+      log('  attach = set ETH_VAULT and ETH_ASSET');
       code = 2;
   }
   process.exit(code);

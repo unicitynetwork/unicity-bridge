@@ -316,8 +316,7 @@ pub struct EnvelopeIntake {
 impl EnvelopeIntake {
     /// Load from a frozen deployment-config JSON (the `config` block of
     /// `deployments/<net>/<asset>.json`, or a bare config object) + a trust
-    /// base JSON. `lock_justification_tag` is the source chain's lock tag (Tron
-    /// USDT = `1330002`).
+    /// base JSON. `lock_justification_tag` is the bridge lock tag (`1330002`).
     pub fn from_json(
         deployment_json: &str,
         trust_base_json: &str,
@@ -325,8 +324,19 @@ impl EnvelopeIntake {
     ) -> Result<Self> {
         let doc: serde_json::Value = serde_json::from_str(deployment_json)
             .map_err(|e| HostError::Check(format!("deployment config json: {e}")))?;
+        crate::evm_chain_family(&doc)?;
         let c = doc.get("config").unwrap_or(&doc);
+        crate::evm_chain_family(c)?;
         let config = bridge_config_from_json(c)?;
+        let chain = config.source_chain_id.to_string();
+        let asset = hex::encode(config.asset);
+        if config.token_type != bridge_return_core::token_type("eip155", &chain, &asset)
+            || config.coin_id != bridge_return_core::coin_id("eip155", &chain, &asset)
+        {
+            return Err(HostError::Check(
+                "deployment asset identifiers must use eip155".into(),
+            ));
+        }
         let trust_base = RootTrustBase::from_json(trust_base_json)
             .map_err(|e| HostError::Check(format!("trust base json: {e}")))?;
         if let Some(pinned) = doc

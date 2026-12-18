@@ -9,13 +9,13 @@
 //! it the on-chain event log.
 //!
 //! Pluggable (like the S4 {Submitter}) so a JS relayer, or a future in-process
-//! Tron client, drops in without touching the queue:
+//! EVM client, drops in without touching the queue:
 //!  - `none` (default): no watcher — treats the vault as pristine
 //!    (`spent_root = 0`). Correct only for a fresh vault / fixtures / tests.
 //!  - `command`: runs `BRIDGE_RETURN_EVENTS_CMD`, which must print the settlement
 //!    log JSON on stdout: `{ "batches": [{ nullifiers, spent_root_old,
 //!    spent_root_new, txid }], "spent_root": <live vault spentRoot> }` — exactly what
-//!    `relayer.js events` emits.
+//!    `relayer-eth.js events` emits.
 //!
 //! `BRIDGE_RETURN_VAULT_CMD` reads only the confirmed vault's config hash and
 //! program key at startup, so a historical log outage does not block recovery.

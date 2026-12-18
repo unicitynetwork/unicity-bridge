@@ -56,7 +56,7 @@ export interface BridgeInPlan {
   readonly tokenIdHex: string;
   /** Salt the wallet keeps to mint exactly this token (hex, 32 bytes). */
   readonly saltHex: string;
-  /** `SHA256(ownerPredicateCbor)` committed on Tron (hex, 32 bytes). */
+  /** `SHA256(ownerPredicateCbor)` committed on EVM (hex, 32 bytes). */
   readonly recipientCommitmentHex: string;
   /** Locked amount in the asset's smallest unit. */
   readonly amount: bigint;

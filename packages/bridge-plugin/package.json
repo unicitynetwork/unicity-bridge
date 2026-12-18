@@ -1,13 +1,12 @@
 {
   "name": "@unicitylabs/bridge-plugin",
   "version": "0.2.0-bridge.0",
-  "description": "Unicity bridge plugin: verifies bridged tokens against their source-chain lock (Tron and Ethereum-family chains) and drives bridge-in and bridge-out for a wallet.",
+  "description": "Unicity bridge plugin: verifies bridged tokens against their EVM source-chain lock and drives bridge-in and bridge-out for a wallet.",
   "type": "module",
   "main": "./lib/index.js",
   "types": "./lib/index.d.ts",
   "files": [
     "lib",
-    "manifests",
     "README.md",
     "DEMO.md",
     "LICENSE"
@@ -44,7 +43,7 @@
     "directory": "packages/bridge-plugin"
   },
   "bin": {
-    "tron-usdt-bridge": "./lib/cli/main.js"
+    "evm-bridge": "./lib/cli/main.js"
   },
   "scripts": {
     "build": "tsc --project tsconfig.json",
@@ -64,8 +63,8 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "tronweb": "^6.3.0",
     "tsx": "^4.19.0",
-    "typescript": "^5.6.0"
+    "typescript": "^5.6.0",
+    "ethers": "^6.13.5"
   }
 }

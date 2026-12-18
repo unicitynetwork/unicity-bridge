@@ -50,7 +50,7 @@ pub struct SettledLog {
 }
 
 /// Parse the settlement-log JSON emitted by a chain watcher (e.g.
-/// `relayer.js events`) into a [`SettledLog`]. Shape:
+/// `relayer-eth.js events`) into a [`SettledLog`]. Shape:
 /// `{ "batches": [{ "nullifiers": [hex…], "spent_root_old": hex, "spent_root_new": hex,
 ///    "txid": string? }], "spent_root": hex? }`. This is the single decoder shared by the `s2-rebuild`
 /// CLI and the live service, so both agree on the wire shape.

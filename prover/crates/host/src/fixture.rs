@@ -7,7 +7,7 @@ use bridge_return_guest::{wire, BridgeBurnWitness, BurnVerification, GuestInput,
 use bridge_return_sdk_ext::rsmt::NullifierTree;
 use bridge_return_sdk_ext::bridge::{
     bridge_lock_obligation, decode_bridged_payment_data, encode_bridged_payment_data,
-    BridgeConfig as SdkBridgeConfig, TRON_USDT_LOCK_JUSTIFICATION_TAG,
+    BridgeConfig as SdkBridgeConfig, BRIDGE_LOCK_JUSTIFICATION_TAG,
 };
 use bridge_return_sdk_ext::trust::canonical_hash;
 use num_bigint::BigUint;
@@ -115,7 +115,7 @@ pub fn build_b1_direct_bridge_fixture() -> B1Fixture {
         prove_batch(&tree, &[leaf.nullifier]).unwrap();
     let obligation = bridge_lock_obligation(
         token.genesis(),
-        TRON_USDT_LOCK_JUSTIFICATION_TAG,
+        BRIDGE_LOCK_JUSTIFICATION_TAG,
         &sdk_config(&config),
         decode_bridged_payment_data,
     )
@@ -148,7 +148,7 @@ pub fn build_b1_direct_bridge_fixture() -> B1Fixture {
                 token,
                 trust_base,
                 verification: BurnVerification::Anchored(anchor.clone()),
-                lock_justification_tag: TRON_USDT_LOCK_JUSTIFICATION_TAG,
+                lock_justification_tag: BRIDGE_LOCK_JUSTIFICATION_TAG,
             }],
         },
     };
@@ -256,7 +256,7 @@ pub fn build_settlement_fixture_continued(
     let (accumulator_proof, spent_root_new) = prove_batch(&tree, &[leaf.nullifier]).unwrap();
     let obligation = bridge_lock_obligation(
         token.genesis(),
-        TRON_USDT_LOCK_JUSTIFICATION_TAG,
+        BRIDGE_LOCK_JUSTIFICATION_TAG,
         &sdk_config(&config),
         decode_bridged_payment_data,
     )
@@ -289,7 +289,7 @@ pub fn build_settlement_fixture_continued(
                 token,
                 trust_base,
                 verification: BurnVerification::Anchored(anchor.clone()),
-                lock_justification_tag: TRON_USDT_LOCK_JUSTIFICATION_TAG,
+                lock_justification_tag: BRIDGE_LOCK_JUSTIFICATION_TAG,
             }],
         },
     };
@@ -374,7 +374,7 @@ fn build_direct_burn(
     };
     let obligation = bridge_lock_obligation(
         token.genesis(),
-        TRON_USDT_LOCK_JUSTIFICATION_TAG,
+        BRIDGE_LOCK_JUSTIFICATION_TAG,
         &sdk_config(config),
         decode_bridged_payment_data,
     )
@@ -466,13 +466,13 @@ pub fn build_b2_direct_bridge_fixture() -> GuestInput {
                     token: token0,
                     trust_base: trust_base.clone(),
                     verification: BurnVerification::Anchored(anchor0),
-                    lock_justification_tag: TRON_USDT_LOCK_JUSTIFICATION_TAG,
+                    lock_justification_tag: BRIDGE_LOCK_JUSTIFICATION_TAG,
                 },
                 BridgeBurnWitness {
                     token: token1,
                     trust_base,
                     verification: BurnVerification::Anchored(anchor1),
-                    lock_justification_tag: TRON_USDT_LOCK_JUSTIFICATION_TAG,
+                    lock_justification_tag: BRIDGE_LOCK_JUSTIFICATION_TAG,
                 },
             ],
         },
@@ -504,7 +504,7 @@ pub fn benchmark_burns(batch_size: u32) -> GuestInput {
             token,
             trust_base: trust_base.clone(),
             verification: BurnVerification::Anchored(anchor),
-            lock_justification_tag: TRON_USDT_LOCK_JUSTIFICATION_TAG,
+            lock_justification_tag: BRIDGE_LOCK_JUSTIFICATION_TAG,
         });
         leaves.push(leaf);
         lock_refs.push(lock_ref);
@@ -644,13 +644,13 @@ pub fn build_b2_shared_anchor_fixture() -> GuestInput {
                     token: token0,
                     trust_base: trust_base.clone(),
                     verification: BurnVerification::Anchored(anchor.clone()),
-                    lock_justification_tag: TRON_USDT_LOCK_JUSTIFICATION_TAG,
+                    lock_justification_tag: BRIDGE_LOCK_JUSTIFICATION_TAG,
                 },
                 BridgeBurnWitness {
                     token: token1,
                     trust_base,
                     verification: BurnVerification::Anchored(anchor),
-                    lock_justification_tag: TRON_USDT_LOCK_JUSTIFICATION_TAG,
+                    lock_justification_tag: BRIDGE_LOCK_JUSTIFICATION_TAG,
                 },
             ],
         },
@@ -761,13 +761,13 @@ pub fn build_settlement_fixture_b2(
                     token: token0,
                     trust_base: trust_base.clone(),
                     verification: BurnVerification::Anchored(anchor.clone()),
-                    lock_justification_tag: TRON_USDT_LOCK_JUSTIFICATION_TAG,
+                    lock_justification_tag: BRIDGE_LOCK_JUSTIFICATION_TAG,
                 },
                 BridgeBurnWitness {
                     token: token1,
                     trust_base,
                     verification: BurnVerification::Anchored(anchor),
-                    lock_justification_tag: TRON_USDT_LOCK_JUSTIFICATION_TAG,
+                    lock_justification_tag: BRIDGE_LOCK_JUSTIFICATION_TAG,
                 },
             ],
         },
@@ -796,7 +796,7 @@ fn leaf_and_lock_ref(
     };
     let obligation = bridge_lock_obligation(
         token.genesis(),
-        TRON_USDT_LOCK_JUSTIFICATION_TAG,
+        BRIDGE_LOCK_JUSTIFICATION_TAG,
         &sdk_config(config),
         decode_bridged_payment_data,
     )
@@ -1062,7 +1062,7 @@ fn split_fixture_for_output(index: usize, nonce: [u8; 32]) -> SplitFixture {
             .expect("split justification")
             .token()
             .genesis(),
-        TRON_USDT_LOCK_JUSTIFICATION_TAG,
+        BRIDGE_LOCK_JUSTIFICATION_TAG,
         &sdk_config(&config),
         decode_bridged_payment_data,
     )
@@ -1095,7 +1095,7 @@ fn split_fixture_for_output(index: usize, nonce: [u8; 32]) -> SplitFixture {
                 token,
                 trust_base,
                 verification: BurnVerification::Anchored(anchor.clone()),
-                lock_justification_tag: TRON_USDT_LOCK_JUSTIFICATION_TAG,
+                lock_justification_tag: BRIDGE_LOCK_JUSTIFICATION_TAG,
             }],
         },
     };
@@ -1208,11 +1208,11 @@ fn prove_batch(tree: &NullifierTree, keys: &[[u8; 32]]) -> Result<(Vec<u8>, [u8;
 
 fn core_config() -> BridgeConfig {
     BridgeConfig {
-        source_chain_id: 728126428,
+        source_chain_id: 11155111,
         vault: h20("00000000000000000000000000000000000000a1"),
-        asset: h20("a614f803b6fd780986a42c78ec9c7f77e6ded13c"),
-        token_type: h32("fd58cc8c3a8f61465cc6cef34bac939a8df0a2126884f017f0a1054c72a9161e"),
-        coin_id: h32("16fb6597bb3233902232a7aa6ee54f41e45014ffc4927ee63e8710823638d20b"),
+        asset: h20("1c7d4b196cb0c7b01d743fbc6116a902379c7238"),
+        token_type: h32("2ccbf3157add2b9a2dcc10e772abf5cf328e2723f9f290a9d2b6c4a42a132d6c"),
+        coin_id: h32("eae954053183b9d1836d6b5c892867014bcc1571fcc6813f5b56b16a78d0497f"),
         reason_tag: 39_048,
         lock_domain: h32("158b847f78b3910a5f5f42820de61abba1bf5ae1fbb29dabfba09118f393f932"),
         nullifier_domain: h32("d4530e4ea58fc8e38f84506e62b421476c3eeec70f4cbebefc32688a510e2d5d"),
@@ -1268,7 +1268,7 @@ fn lock_justification(config: &BridgeConfig, amount: u64, nonce: [u8; 32]) -> Ve
         encode_tag(2, &encode_byte_string(&nonce[first..]))
     };
     encode_tag(
-        TRON_USDT_LOCK_JUSTIFICATION_TAG,
+        BRIDGE_LOCK_JUSTIFICATION_TAG,
         &encode_array(&[
             &encode_uint(1),
             &encode_uint(config.source_chain_id),

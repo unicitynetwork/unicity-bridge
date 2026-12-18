@@ -2,7 +2,7 @@
  * `ReturnServiceClient` (06 §W3) — typed client for the Part-B return service
  * (07 §B4). The wallet POSTs the {WitnessRequest} envelope and tracks the claim
  * by polling `/returns/:id`; it *also* watches the vault's `Released{nullifier}`
- * over Tron RPC independently (never trusts the service alone — 06 §A2.4). The
+ * over EVM RPC independently (never trusts the service alone — 06 §A2.4). The
  * service is trustless: it can't steal or forge, only sequence + prove (07 §B2).
  */
 import { toHex } from '../hex.js';

@@ -1,4 +1,4 @@
-// Run on Hardhat's local EVM from contracts/tron:
+// Run on Hardhat's local EVM from contracts/evm:
 //   npx hardhat run ../../prover/bench/evm-gas.js
 const fs = require("node:fs");
 const path = require("node:path");
@@ -28,7 +28,7 @@ async function metrics(tx) {
 }
 
 async function settle(admin, recipient, verifier, batch, groups) {
-  const asset = await ethers.deployContract("MockTRC20");
+  const asset = await ethers.deployContract("MockERC20");
   const cfg = [
     11155111, ethers.ZeroAddress, await asset.getAddress(),
     ethers.id("token"), ethers.id("coin"), 39048, ethers.id("lock"), ethers.id("nullifier"),

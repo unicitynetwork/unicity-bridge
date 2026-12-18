@@ -33,14 +33,14 @@ fn main() {
     );
 
     // ---- one example deployment, threaded through every group ----------------
-    let chain_id_str = "728126428"; // Tron mainnet (0x2b6653dc)
-    let asset_evm_hex = "a614f803b6fd780986a42c78ec9c7f77e6ded13c"; // USDT-TRON (EVM form)
+    let chain_id_str = "11155111"; // Ethereum Sepolia
+    let asset_evm_hex = "1c7d4b196cb0c7b01d743fbc6116a902379c7238"; // Sepolia USDC
     let cfg = Config {
-        source_chain_id: 728126428,
+        source_chain_id: 11155111,
         vault: h20("00000000000000000000000000000000000000a1"),
         asset: h20(asset_evm_hex),
-        token_type: derive::token_type("tron", chain_id_str, asset_evm_hex),
-        coin_id: derive::coin_id("tron", chain_id_str, asset_evm_hex),
+        token_type: derive::token_type("eip155", chain_id_str, asset_evm_hex),
+        coin_id: derive::coin_id("eip155", chain_id_str, asset_evm_hex),
         reason_tag: 39048,
         lock_domain: hash::sha256(b"UNICITY_BR_LOCK"),
         nullifier_domain: hash::sha256(b"UNICITY_BR_NUL"),
@@ -52,6 +52,7 @@ fn main() {
         .str("description", "config -> tokenType/coinId + configHash (00 §2); configHash = keccak256(abi.encode(...))")
         .obj("in", Obj::new()
             .num("source_chain_id", cfg.source_chain_id)
+            .str("chain_family", "eip155")
             .str("chain_id_str", chain_id_str)
             .str("asset_evm_hex", asset_evm_hex)
             .hex("vault", &cfg.vault)
@@ -284,9 +285,9 @@ fn main() {
     // The host's deterministic certified burn fixture supplies these keys.
     // Feed the reference in submission order, which differs from radix order.
     let added = [
-        "c6e7100947f3a9cf5b6a889f2ee50ddd90f9abbd2fb4a4f8fb03e0ce41407509",
-        "78fbd303228c20a6a31b86248bcea13092f5284bc2a1e76beb0de7f0e8e3d581",
-        "604e4897fa0430c7d2c804b83ea93b6de9c9dce46419b3ef20562d8735f58162",
+        "d6d9c30b0b52601027b28b69f9d31bbca364dfce993981e00a823758cd8258e0",
+        "8d7bc69075da0c002cebad8ff4ce86d15da353fe71f9a43767112ee18bc963fa",
+        "6331d48307a4e07fb9fe06d15b714bd707bb2baf8d4621084ff9112ce1737913",
     ].map(|key| unhex(key).try_into().unwrap());
     let [a, b, c] = added;
     let flip = |mut key: [u8; 32], bit: usize| {

@@ -1,7 +1,6 @@
 # Bridge development plan
 
-Implementation plan for the two-way external-asset bridge between an external
-settlement chain (Tron/EVM) and Unicity.
+Tron support was removed; the last state is tag `pre-tron-removal`.
 
 **Reference spec:** [`../spec/ZK_BACK3.md`](../spec/ZK_BACK3.md) is the engineering source of
 truth for the *return* path; [`unicity-yellowpaper-tex/appendix-bridging.tex`](../../../unicity-yellowpaper-tex/appendix-bridging.tex)
@@ -14,15 +13,10 @@ This README is the map. The detail lives in four sibling documents:
 | Doc | Owns | Stack |
 |---|---|---|
 | [`../../protocol/interop.md`](../../protocol/interop.md) | The frozen byte-level contract every component must obey, + the conformance-vector mechanism | spec + fixtures |
-| [`01-source-chain-contracts.md`](./01-source-chain-contracts.md) | Lock-in vault, return vault, on-chain proof verification, settlement | Solidity / Tron (TVM) + EVM, Hardhat |
 | [`02-ts-sdk-and-wallet.md`](./02-ts-sdk-and-wallet.md) | Bridge-in justification verifier (plugin), bridge-back burn construction, wallet/sphere integration | TypeScript |
 | [`03-prover-service.md`](./03-prover-service.md) | The zk relation (guest circuit) and the off-chain prover pipeline | Rust + SP1 (zkVM) |
-| [`04-deployment.md`](./04-deployment.md) | Nile testnet deployment runbook (verifier + vault) and the on-chain proof smoke | TronWeb / Hardhat |
-| [`05-cost-analysis.md`](./05-cost-analysis.md) | Tron mainnet tx-fee + proving-fee cost model (grounded in measured energy) | analysis |
 | [`integration.md`](./integration.md) | Design: wallet bridge UX (Sphere) + the return sequencing/proving service; the resolved cross-cutting decisions | design |
-| [`06-wallet-bridge-integration.md`](./06-wallet-bridge-integration.md) | Dev plan: surface bridge in/out in the real Sphere UI (TronLink-first, plugin-owned logic) | TypeScript / React |
 | [`07-return-service.md`](./07-return-service.md) | Dev plan: the off-chain S1–S4 pipeline as one all-Rust, self-hosted, disposable service | Rust + SP1 |
-| [`09-ethereum-sepolia.md`](./09-ethereum-sepolia.md) | Ethereum Sepolia deployment: why Tron cannot settle, the verifier check, the rehearsal and the runbook | ethers / Hardhat |
 
 ## What the bridge does
 
@@ -95,23 +89,12 @@ they serve.
 
 | # | Goal | Contracts | TS | Prover | Exit criterion |
 |---|---|---|---|---|---|
-| **M0** | Freeze the contract | scaffold fresh ZK_BACK3 vault; measure Tron Groth16 energy + 80 ms dry-run | review reason/derivations | review SDK reuse + circuit shape | `protocol/interop.md` v1 + `protocol/vectors` v1 published; all repos pin `BRIDGE_PROTO_VERSION=1` |
-| **M1** | Bridge-in frozen | vault `lock()` stores `lockDigest`; audit | finalize `bridge-plugin`, manifest plumbing | (n/a) | bridge-in vectors green in TS + Solidity; mint→receive e2e on Nile |
 | **M2** | Return path, B=1, *mocked* proof | `ReturnVault` with a mock verifier + accumulator root + settlement | burn construction + nullifier/leaf derivation lib | circuit relation for one burn, run in SP1 *execute* (no proof) | one burn settles end-to-end on a local devnet using a mock proof; all vectors green |
-| **M3** | Return path, B=1, *real* proof | real Groth16 verifier wired (EVM + Tron) | — | SP1 prove + Groth16 wrap; anchored inclusion + non-membership | a real proof settles one burn on testnet |
 | **M4** | Batching B>1 | unchanged vault interface | sequencer client helpers | ordered accumulator insertions; sequencer + accumulator-builder services | a batch of N burns settles in one tx on testnet |
 | **M5** | Production | timelock/governance, audit, mainnet cfg | unknown-asset discovery UX | recursion/aggregation; optional settlement aggregation | audited; mainnet `configHash` + `vkey` + trust-base allow-list published |
 
 ## Current state (grounded in the repo)
 
-- **`contracts/tron/`** — Hardhat (solc 0.8.24). The existing `UnicityLock.sol`
-  return model (`unlock`/`withdrawn`) is **superseded and not reused**; we build
-  one fresh vault implementing ZK_BACK3 (lock-in with `lockDigest` + accumulator
-  return). Only its TRC20 safe-transfer (no-return USDT) and reentrancy-guard
-  patterns are lifted — see `01-source-chain-contracts.md`.
-- **`packages/bridge-plugin/`** — a complete TS `IMintJustificationVerifier`
-  (`TronUsdtMintJustificationVerifier`) plus config/identifier derivations and a
-  Tron RPC client. This is the bridge-in verifier; the return path adds new TS.
 - **`state-transition-sdk-rust/`** — `no_std`/zkVM-ready. Has `Token::verify`,
   per-transition inclusion-proof verification, `BurnPredicate`, RSMST split
   (value conservation), `MintJustificationRegistry`. **Lacks**: anchored-mode
@@ -139,11 +122,6 @@ Resolved in `protocol/interop.md`; recorded here so they are not lost:
    accumulator return in a single contract). No backwards compatibility with the
    old `UnicityLock` return model.
 4. **lockDigest provenance** — **store the digest at lock time**.
-5. **Proof system** — **SP1 (Groth16-wrapped STARK)**. bn254 pairing works on Tron
-   (precompiles `0x06/0x07/0x08`, same alt_bn128 params as Ethereum); the open
-   items are *energy budgeting* and the *~80 ms `triggerconstantcontract` dry-run
-   CPU limit*, both mitigated because SP1's Groth16 wrap exposes a single public
-   input (the public-values digest). See `01` and `03`.
 6. **v1 return scope** — anchored verification is **time-independent predicates
    only** (signature/burn/split); time-dependent predicates (timelocks/HTLCs) are
    out of scope until the relation carries authenticated original validation time

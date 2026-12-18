@@ -1,5 +1,7 @@
 # 03 — Prover Service Status
 
+Tron support was removed; the last state is tag `pre-tron-removal`.
+
 Last updated: 2026-06-27
 
 This status is for parallel-agent coordination. The workspace is multi-repo:
@@ -118,14 +120,6 @@ extensions live in `prover/crates/sdk-ext`.
   token vector; its output currently matches `bridge-vectors/token/token-01.json`.
 - `bridge-return-host emit-b2-token-vector` prints the generated B=2 multi-burn
   token vector; its output currently matches `bridge-vectors/token/token-02.json`.
-- **Froze the canonical Nile-USDT config** (`bridge-vectors/deployment/nile-usdt.json`):
-  the full `BridgeConfig` for the live deployment with derived `token_type` /
-  `coin_id` / `config_hash` / `domain_tag` + the deployed addresses + the
-  testnet2 trust-base `canonical_hash` (`0x72a672…358c0`). The `config_hash`
-  (`0xe06d52…204203`) equals the deployed vault's on-chain `CONFIG_HASH` — the
-  cross-stack freeze (Rust prover == Solidity vault). New host commands
-  `emit-config` (authoritative derivation from inputs) and `emit-trust-base-hash`;
-  `tests/nile_config.rs` re-derives and guards it against drift.
 - Added the **S1 witness package + host precheck** (`crates/host/src/s1.rs`,
   ZK_BACK3 §10.1):
   - `WitnessPackage` wraps the `GuestInput` S1 hands to the prover (S3);
@@ -146,7 +140,7 @@ extensions live in `prover/crates/sdk-ext`.
   aggregator tokens), anchored burns keep the §11 shared-`UC*` dedup. Wire format
   bumped to **v2** (per-burn mode tag); token vectors regenerated.
   `s1::build_certified_guest_input` assembles a B=1 certified `GuestInput`, and
-  `s1_live.rs::guest_relation_accepts_live_certified_token` runs a **real live
+  A historical fixture ran a **real live
   token through the full guest relation** (execute + wire round-trip). The same
   live token runs in the **zkVM** (`sp1-execute`, via
   `examples/emit_certified_live_wire`) at **1,861,507 cycles** with
@@ -171,8 +165,8 @@ extensions live in `prover/crates/sdk-ext`.
   is a separate `cargo prove` invocation and stays `no_std`).
   - `examples/cross_check_live.rs` now runs this full verification (quorum 3-of-4)
     on the live blob *before* the byte-derivation cross-checks.
-  - `crates/host/tests/s1_live.rs` froze a real `npm run e2e:back` sample
-    (`tests/data/bridge-back-live-sample.json` + `trustbase.testnet2.json`,
+  - The historical integration test froze a real `npm run e2e:back` sample
+    (burned token and trust base,
     public testnet artifacts, no secrets) and asserts it verifies (lockDigest +
     nonce match the TS wallet) and that an unsatisfiable quorum rejects it. This
     is the first CI test over **real aggregator data**, not synthetic fixtures.
@@ -203,7 +197,7 @@ extensions live in `prover/crates/sdk-ext`.
 - Added structural bridge-lock backing verifier:
   - `bridge_lock_obligation`
   - `bridge_lock_obligations_for_token_anchored`
-  - `TRON_USDT_LOCK_JUSTIFICATION_TAG`
+  - `BRIDGE_LOCK_JUSTIFICATION_TAG`
 - Added recursive split-source bridge-token obligation collection:
   - parses `SplitMintJustification`;
   - verifies the top-level returned token under the batch anchor;
@@ -339,51 +333,8 @@ anchor saves `(B-1)` quorum checks.
   shape, where the embedded burned source token carries its own certificates.
   A future compact anchored witness type can remove the embedded-cert duplication
   once the SDK exposes anchored proof blobs separately from certified tokens.
-- Real SP1 B=1 Groth16 generation and SDK verification are wired and validated.
-  The SP1 release verifier key is present in the downloaded v6.1.0 artifacts.
-  Project-owned proof/vkey metadata is now **published**
-  (`bridge-vectors/proof/b1-groth16.json` via `sp1-export`) **and verified against
-  the real SP1 v6.1.0 Groth16 verifier bytecode** (vendored under
-  `contracts/tron/contracts/verifier/`; `test/verifier.test.js` confirms the
-  published B=1 proof verifies and tampered proof/publicValues/vkey revert).
-  **The same verifier is deployed to Nile (`TN4nQmnVz3H3zDnN77NQZTAfBpzkEdoeBR`)
-  and verifies the published proof on-chain at ~218k energy within the
-  `triggerconstantcontract` dry-run limit** — settling the open M3 risk that
-  bn254 Groth16 verification works on Tron (`04-deployment.md` Stage C).
-- B>1 batching is validated in **execute mode** for B=2 (`b2_guest.rs`), both
-  per-anchor and **shared-anchor** (`build_b2_shared_anchor_fixture` +
-  `multi_leaf_paths`), and as a published JSON conformance vector
-  (`token/token-02.json`, multi-burn schema) consumed by `check-vectors` and the
-  `vectors.rs` integration test. The guest-side **one-quorum dedup** (§11) is
-  implemented: the relation verifies each distinct anchor `UC*` once, so a
-  shared-anchor batch pays a single BFT-quorum check (measured below).
-  **M4 done — a real B=2 Groth16 proof settled a 2-burn batch on Nile in one
-  `fulfillBatch`** (vault `TN4n2jy…`, tx `e212bc9e…`, energy 306,473 vs B=1's
-  287,126 — the shared anchor amortizes the ~218k proof verification, ~19k
-  marginal per extra burn). Tooling: `emit-settlement-b2`, `build_settlement
-  _fixture_b2`, `stage-c-settle-b2.js`. Still open: an optional witness-model
-  slimming (carry the shared anchor once instead of per burn), and larger
-  B (measure `B_max` / per-burn energy + proving cost).
 - The B=1/B=2 settlement fixtures use synthetic local certificates and keys
   (deterministic, tailored to the deployed vault for the on-chain settles).
-- **Real-data proof (live aggregator): done in CERTIFIED mode.** A real Groth16
-  proof of a **real testnet2 token** (the `npm run e2e:back` token, certified by
-  the live Unicity validators — `trust_base_hash 0x72a672…`) was generated
-  (`sp1-groth16`) and **verifies on the deployed Tron `SP1Verifier`** (energy
-  218,165; tamper cases reject). Published as
-  `bridge-vectors/proof/live-testnet2-certified.json`; reproduce with
-  `scripts/verify-onchain.js <bundle>`.
-  - **Anchored mode for a live token is blocked by the aggregator API**
-    (`s1::aggregator::fetch_anchored_token` + `examples/s1_anchored_live.rs`):
-    `get_inclusion_proof.v2` takes only a `stateId` and serves the *current* root
-    (per-transition rounds differ + advance between calls), with no target-root/
-    snapshot param, so a multi-transition live token's proofs can't be pinned to
-    one shared root. Anchored batching of *live* tokens needs an aggregator
-    "inclusion-against-a-specified-root" endpoint; certified mode is the live path
-    until then.
-  - **Still open:** full on-chain *settlement* of a live token (lock+fulfillBatch)
-    needs `e2e:back` reconfigured to a deployed vault (config.vault = A, a real
-    Tron recipient, a standard TRC20) so the live token's config matches.
 - **Multi-batch (a): replay rejection done; continuity blocked by an accumulator
   bug.**
   - **Replay/double-spend guard verified on-chain.** Re-submitting an
@@ -415,18 +366,6 @@ anchor saves `(B-1)` quorum checks.
     compress witnesses). Root hashes changed, so the M3/M4 test vaults' on-chain
     `spentRoot` no longer reproduces — re-deploy throwaway vaults to demo a live
     multi-batch settle.
-- **Batch atomicity / blockable recipients (§9): pull-payment mode added.**
-  Push-mode `fulfillBatch` transfers to each recipient inline, so one reverting or
-  **blocklisted recipient (e.g. USDT) bricks the entire batch** — every other burn
-  in it is stuck permanently (a griefing/liveness vector). Added a deploy flag
-  `PULL_PAYMENTS` (constructor bool; CLI `TRON_PULL_PAYMENTS=1`): settlement
-  credits `owed[recipient]` (no external calls in the batch) and recipients claim
-  via `withdraw()` (CEI + `nonReentrant`). A hostile recipient can then revert at
-  most its **own** withdrawal, never the batch. Hardhat suite (47 passing) proves
-  both: in pull mode a blocklisted recipient settles + the good recipient
-  withdraws; in push mode the same batch reverts (`vault: transfer failed`). New
-  `MockBlocklistTRC20`. Push remains the default (single-tx UX for plain assets);
-  pull is recommended for assets with transfer hooks/blocklists.
 - **S2 accumulator-builder (rebuild from chain events).** New `host::s2`
   reconstructs the nullifier accumulator from the vault's `Released` /
   `BatchFulfilled` events and **verifies it against the chain**: it replays each
@@ -442,99 +381,15 @@ anchor saves `(B-1)` quorum checks.
   double-spend logs are rejected. CLI `bridge-return-host s2-rebuild <events.json>`
   (smoke-verified the B=2 vector's root). This is the load-bearing primitive for
   multi-batch operation (S4 relayer / a live multi-batch settle build on it).
-- **Bridge-in mint→receive e2e on Nile via the current vault (M1 exit met).**
-  The real bridge-in demo (`bridge-plugin/demo/e2e.ts`) now routes
-  through **`UnicityBridgeVault`** instead of the superseded `UnicityLock`:
-  `tron.ts` gained a struct-safe vault deploy (`encodeVaultCtor` hand-encodes the
-  all-static `BridgeConfig` ctor, since TronWeb mis-encodes tuples — no `ethers`
-  dependency). Ran the full flow **live on Nile + testnet2**: deploy
-  (MockTRC20 `TR49RU…` + MockProofVerifier `TCV1xW…` + vault
-  `TSdh8Td8…`) → `vault.lock()` (nonce 0; `Lock` event decoded by the plugin;
-  **`lockDigest[0]` stored = bridge-back-ready**, which `UnicityLock` could not do)
-  → mint a real Unicity token verified against the live Nile lock → transfer to a
-  new owner → receiver re-verifies ownership/history **and re-checks the mint
-  reason vs Nile after 20 confirmations → VALID**. `lock()` + the `Lock` event are
-  byte-identical to `UnicityLock`, so the plugin's verifier was already
-  compatible; only the deploy differed. Closes the "bridge-in mocks the lock" gap.
-- **S4 relayer (permissionless self-settle, §13).** `contracts/tron/scripts/
-  relayer.js` orchestrates the return path without re-implementing any crypto: it
-  delegates accumulator math to the host (`s2-rebuild`) and proving to the host
-  (`sp1-groth16`), and owns event decoding, state verification, and submission.
-  - `relayer scan` — fetches the vault's `BatchFulfilled`/`Released` from TronGrid,
-    groups them into the S2 `events.json` (pure `relayer-lib.js`: a `BatchFulfilled`
-    claims its next `batchSize` `Released`), runs `s2-rebuild`, and asserts the
-    rebuilt root == the on-chain `spentRoot` → SYNCED / refuses on divergence.
-  - `relayer settle <bundle> <settle>` — submits `fulfillBatch` (B≥1) via TronWeb.
-  - Tests `test/relayer.test.js` (5): grouping, ordering, TronGrid decode,
-    truncated-log rejection. Hardhat suite now 52 passing.
-  - Live smoke (vault `TN4n2jy…`): scan fetched + decoded 3 events → 1 batch and
-    S2 **correctly refused** (the vault predates the SMT fix, so its root can't be
-    reproduced) — the safety gate firing as intended. A clean SYNCED scan needs a
-    post-fix vault. The end-to-end self-settle loop is scan → host `s2 next_batch`
-    → host `sp1-groth16` → settle.
-- **Multi-batch continuity settled LIVE on Nile (definitive (a) close + clean
-  relayer SYNCED).** On a fresh post-SMT-fix vault `TLXkafFeuPdNFd3XczCzHSXztbqKCytHWW`
-  (real SP1 verifier `TN4nQ…`, vkey `0x002b42fa`, asset `TR49RU…`), two batches
-  settled in sequence, each with a **real Groth16 proof**:
-  - Batch 1 (nonce 0): `spentRoot` 0 → **R1 `0xd50fb851…`**, released 1e6
-    (tx `55be7be0…`, energy 287,181).
-  - Batch 2 (nonce 1): proof commits **`spentRootOld = R1`** (the cross-batch
-    binding, built via `emit-settlement-continued` from batch 1's nullifier);
-    settled R1 → **R2 `0x4b54c0a2…`**, released 1e6 (tx `9b7feddb…`, energy 272,181).
-  - **`relayer scan` → SYNCED**: decoded 4 events → 2 batches → S2 rebuilt root
-    `0x4b54c0a2…` == on-chain `spentRoot` (the post-fix happy path that the
-    pre-fix vault could not satisfy).
-  - **Replay rejected**: re-submitting batch 1 reverts `vault: stale root`.
-  This proves multi-batch accumulator continuity on-chain with the depth-256 SMT
-  (the previously-broken regime), and exercises the full S2/S4 loop live. Note:
-  `.env TRON_VAULT` now points at this vault.
 
 ## Suggested Next Work
 
 1. **(done)** SP1 v6.1.0 verifier/proof metadata persisted
    (`bridge-vectors/proof/b1-groth16.json`) **and** verified against the real
    `SP1Verifier`/`Groth16Verifier` bytecode the vault calls — vendored under
-   `contracts/tron/contracts/verifier/`, `test/verifier.test.js` green (the B=1
+   `contracts/evm/contracts/verifier/`, `test/verifier.test.js` green (the B=1
    bundle verifies; tampered proof/publicValues/vkey revert). Stage A of
    `04-deployment.md`.
-2. Complete the on-chain *settlement* smoke (`01` M3). **Stage B mock deploy is
-   DONE on Nile** (`04-deployment.md`): the vault was made **Tron-compatible**
-   (constructor now stamps `cfg.vault = address(this)` instead of asserting it —
-   Tron's txID-based CREATE address makes the old self-reference circular; EVM
-   behavior/Hardhat tests unchanged) and is live with `MockProofVerifier`:
-   - `UnicityBridgeVault` = `TNXx9Pv6T8L983y3FM66xBYRip5G4MQH2a`
-     (`CONFIG_HASH` verified to bind the deployed address),
-   - `MockProofVerifier` = `TBwGYUY9BimAjnaPyFd6YwTit2o2zSRjn9`,
-   - deployed via `contracts/tron/scripts/deploy-nile.js stage-b`.
-   **Stage B settlement smoke also DONE on Nile** (`scripts/mock-smoke.js`):
-   `setTrustBaseAllowed` → `lock` → `fulfillBatch` all SUCCESS, 1 unit released
-   via `_safeTransfer` (tx `348e744a…`). It uses a standard `MockTRC20`
-   (`TD14oa…`) on a mock-asset vault (`TW9JPc…`) because the user-provided Nile
-   "USDT" (`TXYZ…`) is **non-standard** — its `transfer` moves funds but returns
-   `false`, which the vault's safe-transfer correctly rejects (real Tether returns
-   void, which the vault handles). **Stage C / M3 DONE — a real SP1 Groth16 proof
-   settled one burn on Nile end-to-end:** the real verifier (`TN4nQ…`) verifies
-   the proof inside the vault's `fulfillBatch`; a deployment-tailored proof
-   (config_hash = vault CONFIG_HASH, `spentRootOld=0`, real recipient, lockRef =
-   the seeded `lock()`) was generated with `sp1-groth16` and **settled on-chain**
-   (vault `TTFpnc8…`, fulfillBatch tx `09d56543…`, ~287k energy, 1e6 units
-   released). Tooling: `emit-settlement`, `deploy-nile.js real-vault`,
-   `stage-c-settle.js prepare|fulfill` (`04-deployment.md` Stage C). The exit
-   criterion "a real proof settles one burn on testnet" is met.
-3. **(done)** S1 host witness-package structs + precheck mirroring `GuestInput`
-   (`crates/host/src/s1.rs`, `precheck-wire`, `s1_precheck.rs`), **plus
-   certified-mode verification of a real live token** (`verify_certified_burn`,
-   `cross_check_live`, `s1_live.rs` over a frozen testnet2 sample). **Still open:**
-   the live *fetch over the network* — the aggregator `http` client now exists
-   (`s1::aggregator`, verified pulling a proof from the live gateway); what
-   remains is wiring it into an end-to-end witness builder and reconstructing
-   `LockRecord`s from real Tron `Lock` events (needs the deployed vault,
-   blocker #2). Today the sample comes from `npm run e2e:back`
-   (live aggregator mint/burn, Tron lock mocked) rather than an in-process fetch.
-   The earlier **mode gap is closed**: the guest relation now has a *certified*
-   mode (`BurnVerification::Certified`), so a real live token runs through the
-   relation and the zkVM (see implemented list); anchored mode remains the §11
-   batch optimization for when the aggregator serves historical inclusion (§2.1).
 4. **(done)** B>1 JSON token vector (`token/token-02.json`, multi-burn schema)
    emitted via `emit-b2-token-vector`; `check_token` now consumes a `burns` array
    and the `vectors.rs` test covers it. (The B=2 execute path was already covered

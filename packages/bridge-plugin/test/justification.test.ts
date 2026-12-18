@@ -11,7 +11,7 @@ import { hexToBytes } from './helpers.js';
 
 test('justification round-trips through CBOR', () => {
   const original = new BridgeLockJustification({
-    chainId: 3448148188,
+    chainId: 11155111,
     lockContract: hexToBytes('00'.repeat(19) + 'ab'),
     assetContract: hexToBytes('00'.repeat(19) + 'cd'),
     txid: hexToBytes('11'.repeat(32)),
@@ -21,7 +21,7 @@ test('justification round-trips through CBOR', () => {
   });
 
   const decoded = BridgeLockJustification.fromCBOR(original.toCBOR());
-  assert.equal(decoded.data.chainId, 3448148188);
+  assert.equal(decoded.data.chainId, 11155111);
   assert.equal(decoded.data.logIndex, 2);
   assert.equal(decoded.data.amount, 1_234_567n);
   assert.equal(decoded.data.nonce, 42n);

@@ -5,7 +5,7 @@
  *   1. mint   — mint a **bridge-lock-genesis** Unicity token to a fresh owner on
  *               the live testnet2 aggregator. The genesis carries a real
  *               `BridgeLockJustification` (tag 1330002), structurally verified
- *               at mint time against an in-process mock Tron RPC. This is the
+ *               at mint time against an in-process mock EVM RPC. This is the
  *               same 8-field CBOR the prover's Rust `BridgeLockJustification`
  *               decodes, so the burned blob is consumable by `bridge_lock_obligation`.
  *   2. burn   — burn it to a canonical `BridgeBackReason`: terminal recipient
@@ -17,8 +17,8 @@
  *               + the bridge config the prover must use to validate it.
  *
  * Uses the root `.env` (UNICITY_GATEWAY / UNICITY_API_KEY / UNICITY_TRUSTBASE).
- * Only the Unicity aggregator is live; the Tron lock is mocked in-process so the
- * mint's bridge backing verifies without a real Nile deployment.
+ * Only the Unicity aggregator is live; the EVM lock is mocked in-process so the
+ * mint's bridge backing verifies without a real Sepolia deployment.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 
@@ -59,7 +59,7 @@ import {
   recipientCommitment,
   toHex,
   BridgeLockJustification,
-  TRON_NILE_CHAIN_ID,
+  SEPOLIA_CHAIN_ID,
   type SourceLog,
   type SourceChainRpc,
   type SourceTxInfo,
@@ -82,7 +82,7 @@ function parseDotenv(path: string): Record<string, string> {
   return out;
 }
 
-const repoRoot = new URL('../../', import.meta.url);
+const repoRoot = new URL('../../../', import.meta.url);
 const env = { ...parseDotenv(new URL('.env', repoRoot).pathname), ...process.env } as Record<string, string>;
 
 const GATEWAY = env.UNICITY_GATEWAY;
@@ -94,17 +94,17 @@ const NETWORK_ID = Number(env.UNICITY_NETWORK_ID ?? '4');
 const AMOUNT = BigInt(env.AMOUNT ?? '1000000'); // 1.000000 (6 decimals)
 const NONCE = 7n;
 
-// Demo source-chain addresses (Tron hex, 0x41-prefixed). The mock Tron RPC below
-// stands in for a real Nile lock so the mint's bridge backing verifies in-process.
-const ASSET_TRON = '410000000000000000000000000000000000000def';
-const LOCK_TRON = '410000000000000000000000000000000000000abc';
+// Demo source-chain addresses (20-byte hex). The mock EVM RPC below
+// stands in for a real Sepolia lock so the mint's bridge backing verifies in-process.
+const ASSET_EVM = '0000000000000000000000000000000000000def';
+const LOCK_EVM = '0000000000000000000000000000000000000abc';
 
 function log(s = ''): void {
   process.stdout.write(s + '\n');
 }
 
-// ---- in-process mock Tron RPC (the only mocked dependency) ------------------
-class MockTronRpc implements SourceChainRpc {
+// ---- in-process mock EVM RPC (the only mocked dependency) ------------------
+class MockEvmRpc implements SourceChainRpc {
   public constructor(
     private readonly info: SourceTxInfo,
     private readonly tip: bigint,
@@ -152,19 +152,20 @@ async function main(): Promise<void> {
   const networkId = NetworkId.fromId(NETWORK_ID);
   const tokenId = await TokenId.fromSalt(networkId, salt);
 
-  // Bridge plugin (minter self-trusts its lock: confirmations 0) + mock Nile RPC
+  // Bridge plugin (minter self-trusts its lock: confirmations 0) + mock Sepolia RPC
   // returning a Lock event that matches this exact token + recipient + amount.
   // The mock Lock event must carry the plugin's normalized EVM-form lock
   // address, so resolve the config first and build the log from it.
   const pluginConfig = {
-    chainId: TRON_NILE_CHAIN_ID,
-    lockContract: LOCK_TRON,
-    assetContract: ASSET_TRON,
+    family: 'eip155' as const,
+    chainId: SEPOLIA_CHAIN_ID,
+    lockContract: LOCK_EVM,
+    assetContract: ASSET_EVM,
     confirmations: 0,
     decimals: 6,
   };
   const lockContractHex = createBridgePlugin(pluginConfig, {
-    rpc: new MockTronRpc({ blockNumber: 100n, success: true, logs: [] }, 100n),
+    rpc: new MockEvmRpc({ blockNumber: 100n, success: true, logs: [] }, 100n),
   }).resolvedConfig.lockContractHex;
   const lockLog = makeLockLog(lockContractHex, {
     nonce: NONCE,
@@ -174,7 +175,7 @@ async function main(): Promise<void> {
     recipientCommitment: recipientCommitmentBytes,
   });
   const plugin = createBridgePlugin(pluginConfig, {
-    rpc: new MockTronRpc({ blockNumber: 100n, success: true, logs: [lockLog] }, 100n),
+    rpc: new MockEvmRpc({ blockNumber: 100n, success: true, logs: [lockLog] }, 100n),
   });
 
   // The bridge config the reason/nullifier bind to (and the prover must use).
@@ -196,7 +197,7 @@ async function main(): Promise<void> {
   log(`configHash : ${toHex(cfgHash)}\n`);
 
   // 1. mint a bridge-lock-genesis token --------------------------------------
-  log('1. minting bridge-lock-genesis token (backing verified vs mock Nile)...');
+  log('1. minting bridge-lock-genesis token (backing verified vs mock Sepolia)...');
   const justification = new BridgeLockJustification({
     chainId: plugin.resolvedConfig.chainId,
     lockContract: fromHex(plugin.resolvedConfig.lockContractHex),

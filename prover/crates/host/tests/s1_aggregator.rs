@@ -22,12 +22,12 @@ fn client_from_env_errors_without_gateway() {
 #[ignore = "live network: needs UNICITY_GATEWAY (+ API key) and a live aggregator"]
 fn live_fetch_terminal_proof() {
     use std::fs;
-    use std::path::Path;
     use unicity_token::transaction::Token;
 
     let client = aggregator::client_from_env().expect("UNICITY_GATEWAY must be set");
     let blob = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/bridge-back-live-sample.json"),
+        std::env::var("BRIDGE_BACK_SAMPLE")
+            .expect("set BRIDGE_BACK_SAMPLE to the EVM demo state file"),
     )
     .expect("read sample");
     let json: serde_json::Value = serde_json::from_str(&blob).unwrap();

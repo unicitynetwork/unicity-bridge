@@ -19,7 +19,7 @@ use bridge_return_guest::{
 };
 use bridge_return_sdk_ext::rsmt::{verify_non_member, NullifierTree, EMPTY_TREE_ROOT};
 use bridge_return_sdk_ext::bridge::{
-    decode_bridged_payment_data, BridgeLockJustification, TRON_USDT_LOCK_JUSTIFICATION_TAG,
+    decode_bridged_payment_data, BridgeLockJustification, BRIDGE_LOCK_JUSTIFICATION_TAG,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -43,6 +43,15 @@ pub enum HostError {
 }
 
 pub type Result<T> = std::result::Result<T, HostError>;
+
+/// The accepted source family for deployment and vector configuration.
+pub fn evm_chain_family(config: &Value) -> Result<&'static str> {
+    match config.get("chain_family") {
+        None => Ok("eip155"),
+        Some(value) if value.as_str() == Some("eip155") => Ok("eip155"),
+        Some(_) => Err(HostError::Check("unsupported source chain family".into())),
+    }
+}
 
 pub fn check_vectors(root: &Path) -> Result<()> {
     let version = fs::read_to_string(root.join("VERSION"))?;
@@ -85,7 +94,7 @@ fn check_config(v: &Value) -> Result<()> {
     eq_hex(
         "token_type",
         token_type(
-            input["chain_family"].as_str().unwrap_or("tron"),
+            evm_chain_family(input)?,
             str_field(input, "chain_id_str")?,
             str_field(input, "asset_evm_hex")?,
         ),
@@ -95,7 +104,7 @@ fn check_config(v: &Value) -> Result<()> {
     eq_hex(
         "coin_id",
         coin_id(
-            input["chain_family"].as_str().unwrap_or("tron"),
+            evm_chain_family(input)?,
             str_field(input, "chain_id_str")?,
             str_field(input, "asset_evm_hex")?,
         ),
@@ -127,7 +136,7 @@ fn check_lock(lock: &Value, config: &Value) -> Result<()> {
     if output.get("justification_cbor").is_some() {
         let wire = bytes_field(output, "justification_cbor")?;
         let justification =
-            BridgeLockJustification::from_cbor_bytes(&wire, TRON_USDT_LOCK_JUSTIFICATION_TAG)
+            BridgeLockJustification::from_cbor_bytes(&wire, BRIDGE_LOCK_JUSTIFICATION_TAG)
                 .map_err(|error| {
                     HostError::Check(format!("lock justification vector: {error:?}"))
                 })?;

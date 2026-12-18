@@ -262,7 +262,7 @@ its auxiliary data and uses recipient predicate `BurnPredicate(H(reasonBytes))`.
 BridgeBackReason = #tag(BRIDGE_BACK_REASON_TAG) [
   version,            // 1
   sourceChainId,
-  vault,              // 20-byte EVM/TVM address
+  vault,              // 20-byte EVM address
   asset,              // 20-byte token contract address
   tokenType,          // 32 bytes
   coinId,             // 32 bytes
@@ -930,7 +930,7 @@ Normative before implementation:
 
 Measured before production:
 
-- maximum batch size under Tron/EVM block limits;
+- maximum batch size under EVM block limits;
 - Groth16 verifier cost;
 - cost of `B` ERC-20 transfers;
 - cost of lock-ref storage reads;

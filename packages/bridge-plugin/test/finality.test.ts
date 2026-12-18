@@ -28,7 +28,6 @@ const lockAt = (block: bigint): SourceTxInfo => ({ blockNumber: block, success: 
 test('the Sepolia manifest asks for a testnet finality of 12 blocks, and each family knows its block time', () => {
   assert.equal(SEPOLIA_USDC_BRIDGE.confirmations, 12);
   assert.equal(chainFamily('eip155').blockSeconds, 12);
-  assert.equal(chainFamily('tron').blockSeconds, 3);
 });
 
 test('a lock still short of the manifest finality is settling, with the time left', async () => {

@@ -38,28 +38,23 @@ export BRIDGE_RETURN_BIND BRIDGE_DEPLOYMENT_CONFIG TRUST_BASE_PATH BRIDGE_RETURN
   echo "ETH_RPC_URL=${ETH_RPC_URL:-https://ethereum-sepolia-rpc.publicnode.com}"
   echo "ETH_CONFIRM_RPC_URL=${ETH_CONFIRM_RPC_URL:-}"
   echo "ETH_CHAIN_ID=${ETH_CHAIN_ID:-11155111}"
-  echo "TRON_SK=${TRON_SK:-}"
-  echo "TRON_VAULT=${TRON_VAULT:-}"
-  echo "TRON_RPC_URL=${TRON_RPC_URL:-https://nile.trongrid.io}"
-  echo "TRON_CONFIRM_RPC_URL=${TRON_CONFIRM_RPC_URL:-}"
 } > /app/.env
 export BRIDGE_HOST_BIN=/app/bin/bridge-return-host
 # Each proof runs in a child process, so its memory goes back to the OS when it exits.
 export BRIDGE_RETURN_PROVE_CMD="${BRIDGE_RETURN_PROVE_CMD:-$BRIDGE_HOST_BIN sp1-groth16-files}"
 export BRIDGE_RETURN_VKEY_CMD="${BRIDGE_RETURN_VKEY_CMD:-$BRIDGE_HOST_BIN sp1-vkey}"
-: "${BRIDGE_RELAYER:=relayer-eth.js}"
-: "${BRIDGE_RETURN_SUBMIT_CMD:=node /app/contracts/tron/scripts/${BRIDGE_RELAYER} settle --stdin}"
-: "${BRIDGE_RETURN_EVENTS_CMD:=node /app/contracts/tron/scripts/${BRIDGE_RELAYER} events}"
-: "${BRIDGE_RETURN_VAULT_CMD:=node /app/contracts/tron/scripts/${BRIDGE_RELAYER} identity}"
+: "${BRIDGE_RETURN_SUBMIT_CMD:=node /app/contracts/evm/scripts/relayer-eth.js settle --stdin}"
+: "${BRIDGE_RETURN_EVENTS_CMD:=node /app/contracts/evm/scripts/relayer-eth.js events}"
+: "${BRIDGE_RETURN_VAULT_CMD:=node /app/contracts/evm/scripts/relayer-eth.js identity}"
 # The lock-ref check before proving: the service refuses to start without it.
-: "${BRIDGE_RETURN_SIMULATE_CMD:=node /app/contracts/tron/scripts/${BRIDGE_RELAYER} simulate --stdin}"
-# Confirms, through ETH_CONFIRM_RPC_URL / TRON_CONFIRM_RPC_URL, a release the service holds
+: "${BRIDGE_RETURN_SIMULATE_CMD:=node /app/contracts/evm/scripts/relayer-eth.js simulate --stdin}"
+# Confirms, through ETH_CONFIRM_RPC_URL, a release the service holds
 # no receipt for; until one confirms it, such a return is not settled. The service refuses to
 # start when it cannot run (no second RPC set); set it empty to run without one.
-: "${BRIDGE_RETURN_CONFIRM_CMD=node /app/contracts/tron/scripts/${BRIDGE_RELAYER} confirm --stdin}"
+: "${BRIDGE_RETURN_CONFIRM_CMD=node /app/contracts/evm/scripts/relayer-eth.js confirm --stdin}"
 # Looks up a settlement the relayer signed without seeing it settle, so the service waits on
 # that transaction and fails the batch only once it is known not to land.
-: "${BRIDGE_RETURN_RECEIPT_CMD=node /app/contracts/tron/scripts/${BRIDGE_RELAYER} receipt --stdin}"
+: "${BRIDGE_RETURN_RECEIPT_CMD=node /app/contracts/evm/scripts/relayer-eth.js receipt --stdin}"
 export BRIDGE_RETURN_SUBMIT_CMD BRIDGE_RETURN_EVENTS_CMD BRIDGE_RETURN_VAULT_CMD BRIDGE_RETURN_SIMULATE_CMD BRIDGE_RETURN_CONFIRM_CMD BRIDGE_RETURN_RECEIPT_CMD
 mkdir -p "$BRIDGE_RETURN_PROOF_DIR" "$BRIDGE_RETURN_STATE_DIR"
 echo "bridge-return-service: mode=$BRIDGE_RETURN_PROVE_MODE elf=$SP1_GUEST_ELF vkey=$(cat /app/sp1/vkey.txt 2>/dev/null || echo unknown)"

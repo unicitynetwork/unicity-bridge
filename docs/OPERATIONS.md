@@ -3,8 +3,7 @@
 For whoever runs the return path in production. How it works is in
 `docs/spec/ZK_BACK3.md` and the yellowpaper appendix; this is what to run,
 what to decide, what to watch, and what to do when it breaks. The deployment
-procedure covers protocol 5 on EVM. The Nile and earlier Sepolia observations
-refer to their original deployments.
+procedure covers protocol 5 on EVM. Earlier Sepolia observations refer to their original deployments.
 
 ## 1. What runs where
 
@@ -49,8 +48,7 @@ prover is untrusted: anyone may run one, and a wrong proof fails on chain.
   published port to `127.0.0.1:8787:8787` for local use, or put it behind a
   proxy with request rate limits when making it available externally.
 - **Settlement account.** A source-chain account with enough native currency
-  for gas. One settlement costs about 287,000 energy on Tron (verify plus
-  transfer); price it with `docs/dev-plan/05-cost-analysis.md`.
+  for gas. Estimate settlement gas on the target EVM deployment.
 - **The wallet.** Sphere posts each deployment's burns to the service named in
   its deployment config. Update the wallet to use the verified protocol 5 vault
   and its return service before opening bridge-in. For its Sepolia USDC setup:
@@ -66,8 +64,8 @@ prover is untrusted: anyone may run one, and a wrong proof fails on chain.
 
 | Key | Where | Can | Cannot |
 |---|---|---|---|
-| Vault admin | whoever deployed the vault (on Nile: the demo account) | allow-list or remove a validator-set hash; hand the role over | change the verifying key, the config, the asset; move funds |
-| Settlement account (`TRON_SK`) | the service host | submit settlement transactions and pay their gas | anything else; settlement is permissionless, so this key holds no authority |
+| Vault admin | whoever deployed the vault | allow-list or remove a validator-set hash; hand the role over | change the verifying key, the config, the asset; move funds |
+| Settlement account (`ETH_SK`) | the service host | submit settlement transactions and pay their gas | anything else; settlement is permissionless, so this key holds no authority |
 | Unicity gateway key (`UNICITY_API_KEY`) | the service host, optional | authenticate certificate fetches | anything else |
 | Wallet aggregator key | the user's wallet | mint and transfer on the user's behalf | anything on the source chain |
 
@@ -85,8 +83,7 @@ Users' deposit keys are their own; the bridge never holds them.
 Record each protocol 5 EVM deployment in its own manifest under
 `deployments/` and use the same vault and config across the wallet, service
 and chain. Follow the [deployment and release checks](#9-procedures) before
-enabling bridge-in. The checked-in Nile and earlier Sepolia manifests
-describe their historical vaults.
+enabling bridge-in. The checked-in Sepolia manifest describes its historical vault.
 
 | Value | Wallet | Service | Vault |
 |---|---|---|---|
@@ -177,7 +174,7 @@ that share one validator set and trace to distinct deposits. Burns that arrive
 during a proof form the next batch, so a return waits at most two proof times.
 `BRIDGE_RETURN_IDLE_WAIT_SECS` adds a collection window before the first proof
 when the service is idle; the default is none. Raise the batch size only after
-measuring the energy of the largest batch on the target chain
+measuring the gas of the largest batch on the target chain
 (`docs/dev-plan/05-cost-analysis.md`).
 
 Before proving, the service checks the event snapshot's vault identity and
@@ -192,7 +189,7 @@ synchronization always reads the watcher independently. Watcher commands run
 in their own process groups; on timeout the service kills the group and bounds
 cleanup before publishing the failure.
 
-The standard EVM launcher uses `contracts/tron/scripts/relayer-eth.js`.
+The standard EVM launcher uses `contracts/evm/scripts/relayer-eth.js`.
 It reads vault identity at startup via `BRIDGE_RETURN_VAULT_CMD` and full
 snapshots via `BRIDGE_RETURN_EVENTS_CMD`. Settlement goes through
 `BRIDGE_RETURN_SUBMIT_CMD`, with the bundle on stdin. The relayer uses
@@ -281,8 +278,6 @@ the RPC no longer serves the log. `relayer-eth.js` waits for
 raise `BRIDGE_RETURN_COMMAND_TIMEOUT_SECS` with it on a slower chain) and reads
 the settled log and the vault's root only up to the height those confirmations
 make final, so a restart during the wait cannot record the settlement early.
-`relayer.js` waits for the solidity node, which answers only for solidified
-blocks, and reads only confirmed events.
 
 The Ethereum RPC must serve logs and receipts back to the vault's deploy
 block: the wallet reads old lock transactions to verify tokens, and a fresh
@@ -307,8 +302,7 @@ retried. In push-payment mode it also drops a leaf whose transfer would revert;
 the reason is the token's own revert string (USDC: `ERC20: transfer amount
 exceeds balance`), and the return is retried. Against a pull-payment vault, such
 as the Sepolia one, only the lock refs are checked, since settlement only
-credits what the vault owes. The Tron relayer's reading of the constant-call response was
-never checked against Nile (§8).
+credits what the vault owes.
 
 ## 6. Where the money-critical state lives
 
@@ -344,7 +338,7 @@ Worth alerting on:
 
 - `/health` unreachable, or `proveMode` not what you configured.
 - `/accumulator` `synced: false` for more than a few minutes: the event scan
-  or the Tron node is failing, and nothing will settle.
+  or the EVM node is failing, and nothing will settle.
 - `queueDepth` growing with `activeBatch` unchanged for longer than a proof
   takes: proving is stuck or out of memory.
 - A batch proving for more than two proof times (`provingSinceMs` says when it
@@ -379,7 +373,6 @@ Worth alerting on:
 | Return `proven`, its message saying `Settlement 0x… broadcast; waiting to see it settle`, and `unconfirmedSettlements` above zero for long | the relayer signed and sent the settlement but did not see it settle, and the transaction is still pending, or the receipt command cannot read it | nothing is charged while it waits. Look the transaction up on an explorer: pending, it settles the batch once mined (if it is stuck, replace it at the same nonce; the vault accepts only one settlement of the batch); mined, check `ETH_RPC_URL` and `BRIDGE_RETURN_RECEIPT_CMD` |
 | Return `failed` with `submission_failed` saying a settlement `reverted on chain` or `was dropped` | the relayer signed the settlement, which then reverted, or which the chain did not know at any lookup for 10 minutes (never sent, refused, or dropped from the mempool), and the vault log shows the batch neither released nor overtaken | the retry resubmits the same proof; a dropped transaction that lands later anyway makes the retry find the batch released, and it settles from the log |
 | Settlement reverts with `vault: stale root` | another batch settled first, or the event scan lagged | the service re-proves the same batch on the new root, up to `BRIDGE_RETURN_MAX_REBASES` times, then fails it recoverably |
-| Settlement fails with `OUT_OF_TIME: CPU timeout` and is charged the whole fee limit | the network's per-transaction CPU limit (`getMaxCpuTimeOfOneTx`) is below what the Groth16 verification needs. Nile lowered it from 160 ms to 80 ms by proposal 20699 on 2026-09-08; the July settlement ran under 160 ms, and since the change even the repository's published bundle times out in a free `verifyProof` call | nothing on the service side; stop the service so retries do not each pay the fee limit, keep `feeLimit` in `relayer.js` just above a real settlement's cost so a timeout is cheap, and check the free `verifyProof` call before starting again; a retry reuses the proof |
 | Settlement reverts with `vault: trust base not allowed` | the validator set changed and the new hash is not allow-listed | admin allow-lists it (§9); proofs under the old set still settle if that hash remains allowed |
 | A recipient's transfer would revert and take the batch with it | push payments, a hostile or blocked recipient | the simulate command excludes the leaf before proving and the service fails that return recoverably; a deployment expecting this uses pull payments (`PULL_PAYMENTS`, immutable, chosen at deploy) |
 | Return `failed` for good with `lock refs are not the vault's` | the burn draws on a lock the vault never stored (a fabricated or foreign burn) | nothing; the return never re-enters a batch |
@@ -416,7 +409,7 @@ EVM deployment.
    `bridge-return-host sp1-vkey <elf>` and compare it with
    `prover/guest-elf/bridge-return-sp1-guest.vkey`.
 2. Deploy a fresh vault with the EVM asset and SP1 Groth16 verifier using
-   `node contracts/tron/scripts/deploy-eth.js vault <asset> <vkey>`. Use the freshly
+   `node contracts/evm/scripts/deploy-eth.js vault <asset> <vkey>`. Use the freshly
    verified program key and the intended verifier in `ETH_SP1_GATEWAY`. The
    deployer requires the pinned key and checks the deployed `VKEY` and
    `CONFIG_HASH` before reporting the vault configuration. Record
@@ -513,39 +506,28 @@ new return.
 ## 10. Known gaps before real value
 
 - The admin key has no time-lock (§3).
-- The SP1 Groth16 verification does not finish within Tron's 80 ms
-  per-transaction CPU limit. Mainnet and Shasta run 80 ms, and Nile matched
-  them on 2026-09-08 (it was 160 ms when the July settlement succeeded).
-  Until the verification is made faster or the limit raised, no batch settles
-  on Tron; every attempt is charged the fee limit.
-  Tron has no shipped fix (java-tron PR 5507 closed unmerged, issue 6374 open).
-  The same verification runs on Ethereum Sepolia through Succinct's SP1 gateway
-  at about 267k gas with no time bound, checked on 2026-09-23; the vault
-  deploys there unchanged (`docs/dev-plan/09-ethereum-sepolia.md`).
 - The journal is one file on one volume, with no backup and no pruning: done
   returns keep their inputs in it until a pruning step exists.
 - Transfer pre-simulation is checked for `relayer-eth.js` against the vault
-  bytecode and Sepolia; the Tron relayer's was never checked against Nile. Off
-  by default.
+  bytecode and Sepolia. Off by default.
 - The API is open: CORS is permissive and there is no rate limiting. Every
   route is permissionless by design, and a submitted burn costs the submitter
   their own token, but precheck is CPU that anyone can spend.
-- Settlement runs through a Node relayer per chain family, not the planned Rust submitter.
+- Settlement runs through the EVM Node relayer.
 - Milestone 2 ran on Ethereum Sepolia on 2026-09-23 (a wallet burn proven
   with the current program and settled on the Sepolia v2 vault,
-  `docs/dev-plan/09-ethereum-sepolia.md`); it never ran on the Tron v2 vault.
-  The three prover tests that use a live sample are still ignored.
+  `docs/dev-plan/09-ethereum-sepolia.md`).
 - The wallet's service URL is a build-time setting.
 - The three wallet packages are linked by path, not published (see
   `sphere/docs/WALLET-MODULES.md`).
 - The repository's `.env` holds throwaway testnet keys for the scripts
-  (`TRON_SK`, `ETH_SK`); they must not reach a production host. The wallet
+  (`ETH_SK`); they must not reach a production host. The wallet
   signs only through browser wallets.
 
 ## 11. Cost analysis
 
 The cost model is `docs/dev-plan/05-cost-analysis.md`: gas per settlement, how
-batching divides it, and proving. It was measured on Tron; the first Sepolia
+batching divides it, and proving. The first Sepolia
 settlement used 324,439 gas (`docs/dev-plan/09-ethereum-sepolia.md`).
 
 **The operator fronts the gas.** The settlement account pays for every

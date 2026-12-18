@@ -1,12 +1,11 @@
-import { TRON_NILE_CHAIN_ID } from '../src/index.js';
+import { SEPOLIA_CHAIN_ID } from '../src/index.js';
 
 /** Reads demo configuration from the environment, with testnet defaults. */
 export interface DemoEnv {
-  // Tron (Nile testnet)
-  tronRpc: string;
-  tronApiKey?: string;
-  tronPrivateKey?: string;
-  tronChainId: number;
+  // EVM (Sepolia testnet)
+  ethRpc: string;
+  ethPrivateKey?: string;
+  ethChainId: number;
   /** Confirmations an independent verifier/receiver requires for source finality. */
   confirmations: number;
   /** Confirmations the minter requires — it trusts its own lock, so 0 (in a block). */
@@ -15,7 +14,7 @@ export interface DemoEnv {
   verifyTimeoutMs: number;
   /** Delay between receiver finality retries (ms). */
   verifyRetryMs: number;
-  // Bridge amount (USDT, 6 decimals)
+  // Bridge amount (USDC, 6 decimals)
   amount: bigint;
   // Unicity (testnet2)
   aggregatorUrl: string;
@@ -26,16 +25,15 @@ export interface DemoEnv {
 
 export function readEnv(): DemoEnv {
   return {
-    tronRpc: process.env.TRON_RPC ?? 'https://nile.trongrid.io',
-    tronApiKey: process.env.TRON_API_KEY || undefined,
-    tronPrivateKey: process.env.TRON_PRIVATE_KEY || undefined,
-    tronChainId: Number(process.env.TRON_CHAIN_ID ?? TRON_NILE_CHAIN_ID),
-    confirmations: Number(process.env.CONFIRMATIONS ?? 20),
+    ethRpc: process.env.ETH_RPC_URL ?? 'https://ethereum-sepolia-rpc.publicnode.com',
+    ethPrivateKey: process.env.ETH_SK || undefined,
+    ethChainId: Number(process.env.ETH_CHAIN_ID ?? SEPOLIA_CHAIN_ID),
+    confirmations: Number(process.env.CONFIRMATIONS ?? 12),
     mintConfirmations: Number(process.env.MINT_CONFIRMATIONS ?? 0),
     verifyTimeoutMs: Number(process.env.VERIFY_TIMEOUT_MS ?? 300_000),
     verifyRetryMs: Number(process.env.VERIFY_RETRY_MS ?? 6_000),
-    amount: BigInt(process.env.AMOUNT ?? '1000000'), // 1.000000 USDT
-    aggregatorUrl: process.env.UNICITY_AGGREGATOR ?? 'https://gateway.testnet2.unicity.network',
+    amount: BigInt(process.env.AMOUNT ?? '1000000'), // 1.000000 USDC
+    aggregatorUrl: process.env.UNICITY_GATEWAY ?? process.env.UNICITY_AGGREGATOR ?? 'https://gateway.testnet2.unicity.network',
     aggregatorApiKey: process.env.UNICITY_API_KEY || undefined,
     networkId: Number(process.env.UNICITY_NETWORK_ID ?? '4'),
     trustBaseUrl:
@@ -44,9 +42,9 @@ export function readEnv(): DemoEnv {
   };
 }
 
-export function requireTronKey(env: DemoEnv): string {
-  if (!env.tronPrivateKey) {
-    throw new Error('TRON_PRIVATE_KEY is required for this step (a Nile-testnet account funded with test TRX).');
+export function requireEthKey(env: DemoEnv): string {
+  if (!env.ethPrivateKey) {
+    throw new Error('ETH_SK is required for this step (a Sepolia account funded with test ETH).');
   }
-  return env.tronPrivateKey;
+  return env.ethPrivateKey;
 }

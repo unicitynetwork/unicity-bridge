@@ -64,7 +64,7 @@ vault. Generate and verify it using the
 recomputes the config hash from the manifest at load.
 
 For the Node relayer, install dependencies and build the vault artifact in
-`contracts/tron` with `npm ci` and `npm run build`. Set `ETH_RPC_URL`,
+`contracts/evm` with `npm ci` and `npm run build`. Set `ETH_RPC_URL`,
 `ETH_CHAIN_ID`, `ETH_VAULT` and `ETH_VAULT_DEPLOY_BLOCK` for that deployment in
 the repository's `.env`. A submitter also needs `ETH_SK` to sign settlements.
 Use the following settings from `prover/`, substituting your own protocol 5
@@ -73,7 +73,7 @@ manifest path.
 ```bash
 export BRIDGE_DEPLOYMENT_CONFIG=../deployments/sepolia/asset-v5.json
 export TRUST_BASE_PATH=../bft-trustbase.testnet2.json
-export BRIDGE_RETURN_SIMULATE_CMD="${BRIDGE_RETURN_SIMULATE_CMD:-node ../contracts/tron/scripts/relayer-eth.js simulate --stdin}"
+export BRIDGE_RETURN_SIMULATE_CMD="${BRIDGE_RETURN_SIMULATE_CMD:-node ../contracts/evm/scripts/relayer-eth.js simulate --stdin}"
 ```
 
 ### Precheck mode (default)
@@ -120,8 +120,8 @@ PATH="$PWD/target/release:$PATH" \
 SP1_PROVER=cpu SP1_CIRCUIT_MODE=release \
 SP1_GUEST_ELF="${SP1_GUEST_ELF:-$PWD/guest-elf/bridge-return-sp1-guest}" \
 BRIDGE_RETURN_PROVE_MODE=sp1_groth16 \
-BRIDGE_RETURN_VAULT_CMD="${BRIDGE_RETURN_VAULT_CMD:-node ../contracts/tron/scripts/relayer-eth.js identity}" \
-BRIDGE_RETURN_EVENTS_CMD="${BRIDGE_RETURN_EVENTS_CMD:-node ../contracts/tron/scripts/relayer-eth.js events}" \
+BRIDGE_RETURN_VAULT_CMD="${BRIDGE_RETURN_VAULT_CMD:-node ../contracts/evm/scripts/relayer-eth.js identity}" \
+BRIDGE_RETURN_EVENTS_CMD="${BRIDGE_RETURN_EVENTS_CMD:-node ../contracts/evm/scripts/relayer-eth.js events}" \
 cargo run -p bridge-return-service --release
 ```
 
@@ -134,7 +134,7 @@ cargo run -p bridge-return-service --release
 | `BRIDGE_RETURN_BIND` | `127.0.0.1:8787` | HTTP bind address. |
 | `BRIDGE_DEPLOYMENT_CONFIG` | — | Path to the fresh protocol 5 deployment manifest. **Required in both modes.** |
 | `TRUST_BASE_PATH` | — | Path to the trust base JSON (`bft-trustbase.testnet2.json`). **Required.** |
-| `BRIDGE_JUSTIFICATION_TAG` | `1330002` | Source-chain lock-justification CBOR tag (Tron USDT). |
+| `BRIDGE_JUSTIFICATION_TAG` | `1330002` | Source-chain lock-justification CBOR tag. |
 | `BRIDGE_CONFIG_HASH` | — | If set, startup also compares it with the config hash derived from the manifest. |
 | `BRIDGE_RETURN_PROVE_MODE` | `precheck_only` | `precheck_only` or `sp1_groth16`. |
 | `SP1_GUEST_ELF` | — | Guest ELF path (required for `sp1_groth16`). |
@@ -174,8 +174,7 @@ deployment's. Only the in-process test router, built without an intake, takes on
 
 The standard EVM launchers set `BRIDGE_RETURN_VAULT_CMD` to
 `relayer-eth.js identity` and `BRIDGE_RETURN_EVENTS_CMD` to
-`relayer-eth.js events`. The legacy Tron events helper lacks the vault
-identity fields required for protocol 5 live proving.
+`relayer-eth.js events`.
 
 Each command takes no stdin and prints one JSON object on stdout. Send diagnostics
 to stderr. The stock relayer samples the current head per invocation and uses
@@ -330,16 +329,16 @@ without touching the queue:
   a transaction that never lands leaves the batch waiting. Before a txid is
   printed, a non-zero exit whose stderr contains `stale root` makes the service
   re-prove the batch on the new root, and any other failure schedules a retry that
-  reuses the proof. The relayers send the signed transaction alone, send it again
+  reuses the proof. The relayer sends the signed transaction alone, send it again
   after a failure a repeat can clear, bound each send and their receipt reads by a
   deadline 30 s before `BRIDGE_RETURN_COMMAND_TIMEOUT_SECS`, and then exit 75 with
   the txid already printed.
   This is the seam for the existing
-  `contracts/tron/scripts/relayer-eth.js settle` (Ethereum family), `relayer.js settle` (Tron) and for the all-Rust submitter (07 §B7).
+  `contracts/evm/scripts/relayer-eth.js settle` and a future in-process submitter.
 
 Example (wrapping the proven relayer):
 ```bash
-export BRIDGE_RETURN_SUBMIT_CMD='node ../contracts/tron/scripts/relayer-eth.js settle --stdin'
+export BRIDGE_RETURN_SUBMIT_CMD='node ../contracts/evm/scripts/relayer-eth.js settle --stdin'
 ```
 
 ### Release confirmation
@@ -351,9 +350,7 @@ answer). Only an exact `confirmed` match confirms a release.
 `relayer-eth.js confirm --stdin` reads the receipt through `ETH_CONFIRM_RPC_URL`,
 which must be a different endpoint from `ETH_RPC_URL`, and confirms a release
 whose transaction succeeded, is `ETH_SETTLE_CONFIRMATIONS` deep, and carries the
-vault's `Released` event with the nullifier as topic 1. `relayer.js confirm
---stdin` does the same through a Tron node at `TRON_CONFIRM_RPC_URL`, whose
-solidity API reports only final transactions. A second RPC may trail the first by a
+vault's `Released` event with the nullifier as topic 1. A second RPC may trail the first by a
 block or two, so `relayer-eth.js` reads a release that falls short only of depth once
 more, 15 s later, before reporting it unconfirmed. Asked about no releases, a command
 reads nothing and answers with empty lists, which is how the service checks at startup
@@ -367,8 +364,7 @@ when it cannot read the chain). `state` is `confirmed` (succeeded, at least
 `ETH_SETTLE_CONFIRMATIONS` deep), `reverted` (failed, that deep), `pending` (shallower,
 or known to the node but not mined) or `unknown` (the node has neither the receipt nor
 the transaction). `relayer-eth.js receipt --stdin` reads through `ETH_RPC_URL`, the
-RPC the settlement was sent through; `relayer.js receipt --stdin` reads a Tron node's
-solidity API, which reports only final transactions, and its full node for pending ones.
+RPC the settlement was sent through.
 
 ### Settlement pre-simulation
 
@@ -384,14 +380,12 @@ for good (`chain_rejected`, not recoverable) and never re-enters a batch.
 `unconfirmed` (the lock is not yet as deep as the relayer's confirmations) and
 `recipient` (the default when `kind` is absent) set the burn aside as a
 recoverable failure that is retried. A burn whose stored input no longer decodes
-is not simulated and fails for good. `contracts/tron/scripts/relayer-eth.js simulate --stdin`
-(and `relayer.js` for Tron) implements it: lock refs are checked for pull-payment
+is not simulated and fails for good. `contracts/evm/scripts/relayer-eth.js simulate --stdin`
+implements it: lock refs are checked for pull-payment
 vaults too, `relayer-eth.js` reads them at the block `ETH_SETTLE_CONFIRMATIONS`
-makes final (`relayer.js` reads them at the head, as TronWeb constant calls take no
-block), and for a push vault the asset's `transfer` from the vault is constant-called
+makes final, and for a push vault the asset's `transfer` from the vault is constant-called
 for the principal and for the fee, skipping a payout of zero or to the vault itself,
-with a returned `false` counted as a failure on EVM chains (not on Tron, where USDT
-returns false on success).
+with a returned `false` counted as a failure.
 
 ---
 

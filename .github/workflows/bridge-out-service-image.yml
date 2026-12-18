@@ -30,7 +30,7 @@ on:
       - prover/**
       - protocol/**
       - deployments/**
-      - contracts/tron/**
+      - contracts/evm/**
       - bft-trustbase.testnet2.json
       - .dockerignore
       - .github/workflows/bridge-out-service-image.yml

@@ -1,4 +1,4 @@
-// Run from contracts/tron on Hardhat's in-process EVM. First prepare the two
+// Run from contracts/evm on Hardhat's in-process EVM. First prepare the two
 // wires with BRIDGE_BENCH_MODE=prepare, prove them using sp1-groth16-files,
 // then rerun in settle mode with both proof JSON files in the evidence directory.
 // Each invocation deploys at the same local addresses.
@@ -33,7 +33,7 @@ async function main() {
   }) : [];
   fs.mkdirSync(out, { recursive: true });
   const [admin, recipient] = await ethers.getSigners();
-  const asset = await ethers.deployContract("MockTRC20");
+  const asset = await ethers.deployContract("MockERC20");
   const verifier = await ethers.deployContract("SP1Verifier");
   const predicted = ethers.getCreateAddress({ from: admin.address, nonce: await ethers.provider.getTransactionCount(admin.address) });
   const chainId = Number((await ethers.provider.getNetwork()).chainId);
