@@ -127,9 +127,12 @@ Service environment (defaults from `prover/docker/entrypoint.sh`):
 Set `BRIDGE_DEPLOYMENT` in `.env` to your fresh grouped-settlement manifest
 path relative to `deployments/` and `BRIDGE_RETURN_STATE_DIR` to a new directory
 under `/data` named for that deployment. Both settings are required. The service
-records its protocol version and config hash in `bridge-state-version` before
-opening the journal. An existing unmarked state directory or a marker for another
-version or deployment is refused. Keep the old directory for the old service.
+records its protocol version, config hash and proving mode in `bridge-state-version`
+before opening the journal. An unmarked directory containing state or a marker for
+another version, deployment or proving mode is refused. Use a fresh directory
+for a mode switch or an older marker. The service holds an exclusive lock on
+`bridge-state.lock` while using the directory. Keep the lock file in place and the
+old directory for the old service.
 
 ```
 docker compose up -d return-service        # from the repository root; reads .env
