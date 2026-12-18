@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use bridge_return_guest::{wire, GuestInput};
 use serde::{Deserialize, Serialize};
 
@@ -10,7 +8,6 @@ use crate::store::{hex32, LeafHex, LockRefHex, ReturnRecord, ReturnStatus};
 pub struct Burn {
     pub id: String,
     pub trust_base_hash: String,
-    pub lock_nonces: Vec<u64>,
     pub leaf: LeafHex,
     #[serde(with = "super::hex_bytes")]
     pub wire_input: Vec<u8>,
@@ -21,7 +18,6 @@ impl Burn {
         Self {
             id,
             trust_base_hash: hex32(&input.public_values.trust_base_hash),
-            lock_nonces: input.sorted_lock_refs.iter().map(|r| r.nonce).collect(),
             leaf: LeafHex::from(input.return_leaves[0]),
             wire_input,
         }
@@ -37,10 +33,6 @@ impl Burn {
 
     pub fn shares_trust_base(&self, other: &Burn) -> bool {
         self.trust_base_hash == other.trust_base_hash
-    }
-
-    pub fn nonces_disjoint(&self, taken: &HashSet<u64>) -> bool {
-        self.lock_nonces.iter().all(|n| !taken.contains(n))
     }
 
     /// `None` when the stored input no longer decodes: such a burn has no lock refs to
@@ -136,11 +128,10 @@ mod tests {
     }
 
     #[test]
-    fn burn_from_b1_fixture_reads_nonce_trust_base_and_leaf() {
+    fn burn_from_b1_fixture_reads_trust_base_and_leaf() {
         let fixture = build_b1_direct_bridge_fixture();
         let wire = wire::encode_guest_input(&fixture.input);
         let burn = Burn::from_input("r1".to_string(), &fixture.input, wire.clone());
-        assert_eq!(burn.lock_nonces, vec![7]);
         assert_eq!(
             burn.trust_base_hash,
             hex32(&fixture.input.public_values.trust_base_hash)
@@ -150,8 +141,6 @@ mod tests {
             hex32(&fixture.input.return_leaves[0].nullifier)
         );
         assert_eq!(burn.size(), wire.len());
-        assert!(burn.nonces_disjoint(&HashSet::from([9])));
-        assert!(!burn.nonces_disjoint(&HashSet::from([7])));
     }
 
     #[test]

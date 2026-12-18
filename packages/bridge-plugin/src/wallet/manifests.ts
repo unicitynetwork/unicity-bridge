@@ -27,6 +27,7 @@ import type { BridgeManifest, EvmBridgeManifest, TronBridgeManifest } from './ma
  */
 export const NILE_USDT_BRIDGE: TronBridgeManifest = {
   family: 'tron',
+  settlementVersion: 1,
   label: 'USDT (bridged · Tron)',
   symbol: 'USDT',
   chainRef: 'tron:0xcd8690dc',
@@ -58,6 +59,7 @@ export const NILE_USDT_BRIDGE_V1: TronBridgeManifest = {
 
 export const SEPOLIA_USDC_BRIDGE: EvmBridgeManifest = {
   family: 'eip155',
+  settlementVersion: 1,
   label: 'USDC (bridged · Ethereum)',
   symbol: 'USDC',
   chainRef: 'eip155:11155111',

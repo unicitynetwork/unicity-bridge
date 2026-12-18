@@ -41,9 +41,9 @@ async function lockOnce(vault, nonceLabel) {
 async function craftBundle(vault, recipient, lock, label) {
   const coder = ethers.AbiCoder.defaultAbiCoder();
   const leaf = { nullifier: ethers.id("nullifier-" + label), recipient: recipient.address, amount: AMOUNT.toString(), feeRecipient: ethers.ZeroAddress, feeAmount: "0", deadline: "0" };
-  const lockRef = { nonce: lock.nonce.toString(), digest: lock.digest };
+  const lockRef = { nonce: lock.nonce.toString(), digest: lock.digest, grossAmount: AMOUNT.toString() };
   const returnRoot = ethers.keccak256(coder.encode(["bytes32", "address", "uint256", "address", "uint256", "uint64"], [leaf.nullifier, leaf.recipient, AMOUNT, leaf.feeRecipient, 0n, 0n]));
-  const lockRefRoot = ethers.keccak256(coder.encode(["uint256", "bytes32"], [lock.nonce, lock.digest]));
+  const lockRefRoot = ethers.keccak256(coder.encode(["uint256", "bytes32", "uint256"], [lock.nonce, lock.digest, AMOUNT]));
   const pv = [await vault.DOMAIN_TAG(), await vault.CONFIG_HASH(), TRUST_BASE_HASH, await vault.spentRoot(), ethers.id("root-" + label), returnRoot, lockRefRoot, 1, AMOUNT];
   return {
     batchId: "0x" + label,

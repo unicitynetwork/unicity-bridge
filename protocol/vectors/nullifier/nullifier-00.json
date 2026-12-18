@@ -1,5 +1,5 @@
 {
   "description": "(stateId, txHash, configHash) -> burnTransitionId, nullifier (00 §5); H = SHA-256 over CBOR array",
-  "in": { "state_id": "0xa7774a17e73d13a95f2bb51000db100dafb964cab3f82292531e23d76bfe6274", "tx_hash": "0xe7f9e3cd8a655396943da9122db3a0244a70e6d9c8c630447065ca4796e5d547", "config_hash": "0x37a65e2528318456d13bf35858e22270e1b9128151702a4556469e4f2ac183ce" },
-  "out": { "burn_transition_id": "0x8db705269771b14978cacc961e27a5f48083568fdb55345fb3dcae35e4b07b7e", "nullifier": "0xcdc7e9203933223346f2f693fa7d2b9a10c9cd35fa82e6b41ada0dd4b7133909" }
+  "in": { "state_id": "0xa7774a17e73d13a95f2bb51000db100dafb964cab3f82292531e23d76bfe6274", "tx_hash": "0xe7f9e3cd8a655396943da9122db3a0244a70e6d9c8c630447065ca4796e5d547", "config_hash": "0x19b2f2028bb60e88e7b63fd0d7ba2d05dcbbe21be9a7c2dce52f167a29955005" },
+  "out": { "burn_transition_id": "0x8db705269771b14978cacc961e27a5f48083568fdb55345fb3dcae35e4b07b7e", "nullifier": "0xed3deffde04d1199afa854aae8936ad3f5272b635ba6a90543d2d9f8afff5b43" }
 }

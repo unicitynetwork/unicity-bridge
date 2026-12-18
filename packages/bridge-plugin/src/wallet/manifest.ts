@@ -28,6 +28,7 @@ export { tronChainRef } from '../tron/family.js';
 /** A Tron-family bridged-asset manifest. `chainId` is Tron's genesis-derived id, cross-checked against `chainRef`. */
 export interface TronBridgeManifest extends BridgeManifestBase {
   readonly family: 'tron';
+  readonly settlementVersion?: 1 | 2;
   readonly chainId: number;
   /** Tron HTTP RPC base URL. */
   readonly rpcUrl: string;
@@ -38,6 +39,7 @@ export interface TronBridgeManifest extends BridgeManifestBase {
 /** An Ethereum-family (eip155) bridged-asset manifest. `chainId` is the EIP-155 id, cross-checked against `chainRef`. */
 export interface EvmBridgeManifest extends BridgeManifestBase {
   readonly family: 'eip155';
+  readonly settlementVersion?: 1 | 2;
   readonly chainId: number;
   /** JSON-RPC endpoint. */
   readonly rpcUrl: string;
@@ -73,6 +75,7 @@ export function assetConfigFromManifest(m: BridgeManifest, confirmations: number
 /** Build the canonical {BridgeConfig} (00 §2) from a manifest + a resolved plugin. */
 export function bridgeConfigFromManifest(m: BridgeManifest, plugin: BridgePlugin): BridgeConfig {
   return {
+    settlementVersion: m.settlementVersion,
     sourceChainId: BigInt(plugin.resolvedConfig.chainId),
     vault: fromHex(plugin.resolvedConfig.lockContractHex),
     asset: fromHex(plugin.resolvedConfig.assetContractHex),

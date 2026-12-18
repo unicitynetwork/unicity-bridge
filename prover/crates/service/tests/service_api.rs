@@ -9,9 +9,7 @@ use axum::{
 use std::sync::Arc;
 
 use bridge_return_host::{
-    fixture::{
-        build_b1_direct_bridge_fixture, build_settlement_fixture, build_split_bridge_fixture,
-    },
+    fixture::{build_b1_direct_bridge_fixture, build_settlement_fixture},
     s1::EnvelopeIntake,
 };
 use bridge_return_service::{
@@ -406,17 +404,42 @@ async fn resubmitting_a_recoverably_failed_return_requeues_it() {
 }
 
 #[tokio::test]
-async fn burns_sharing_a_lock_nonce_prove_in_separate_batches() {
-    let app = app(Duration::from_millis(100), 8);
-    let first = post_wire(&app, build_b1_direct_bridge_fixture().input).await;
-    let second = post_wire(&app, build_split_bridge_fixture().input).await;
+async fn certified_split_siblings_share_one_settlement_group() {
+    let (app, _) = app_with(
+        Duration::from_secs(2),
+        2,
+        ScriptedSettler::settling("0xfeed"),
+        RetryPolicy::default(),
+    );
+    let [left, right] = bridge_return_host::fixture::build_split_siblings_fixture();
+    let first = post_wire(&app, left).await;
+    let second = post_wire(&app, right).await;
+    assert_ne!(first, second);
+    wait_status(&app, &first, "settled").await;
+    wait_status(&app, &second, "settled").await;
+    let first_record = get_record(&app, &first).await;
+    let second_record = get_record(&app, &second).await;
+    let batch_id = first_record["batchId"].as_str().unwrap();
+    assert_eq!(second_record["batchId"], batch_id);
 
-    wait_status(&app, first.as_str(), "proven").await;
-    wait_status(&app, second.as_str(), "proven").await;
-    let first_batch = get_record(&app, &first).await["batchId"].clone();
-    let second_batch = get_record(&app, &second).await["batchId"].clone();
-    assert!(first_batch.is_string());
-    assert_ne!(first_batch, second_batch);
+    let response = app
+        .oneshot(
+            Request::get(format!("/batches/{batch_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let bundle: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(bundle["leaves"].as_array().unwrap().len(), 2);
+    let groups = bundle["lockRefs"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["nonce"], "0x10000000000000000");
+    assert_eq!(groups[0]["grossAmount"], format!("0x{:064x}", 1_000_000));
 }
 
 #[tokio::test]
@@ -705,4 +728,29 @@ fn the_intake_refuses_a_trust_base_the_deployment_does_not_pin() {
         panic!("accepted a trust base the deployment does not pin");
     };
     assert!(err.to_string().contains("pins"), "{err}");
+}
+
+#[test]
+fn runtime_requires_a_pinned_grouped_settlement_deployment() {
+    use bridge_return_service::load_intake;
+    let legacy = include_str!("../../../../deployments/sepolia/sepolia-usdc.json");
+    let trust_base = include_str!("../../../../bft-trustbase.testnet2.json");
+    let intake = EnvelopeIntake::from_json(legacy, trust_base, 1_330_002).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let deployment = dir.path().join("deployment.json");
+    let trust = dir.path().join("trust-base.json");
+    std::fs::write(&deployment, legacy).unwrap();
+    std::fs::write(&trust, trust_base).unwrap();
+    let config = ServiceConfig {
+        deployment_config_path: Some(deployment.clone()),
+        trust_base_path: Some(trust),
+        ..ServiceConfig::default()
+    };
+    assert!(matches!(load_intake(&config), Err(message) if message.contains("config_hash")));
+
+    let mut fresh: serde_json::Value = serde_json::from_str(legacy).unwrap();
+    fresh["config"]["config_hash"] =
+        serde_json::json!(format!("0x{}", hex::encode(intake.config_hash())));
+    std::fs::write(&deployment, serde_json::to_string(&fresh).unwrap()).unwrap();
+    assert!(load_intake(&config).is_ok());
 }

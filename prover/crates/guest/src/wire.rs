@@ -15,8 +15,8 @@ use unicity_token::transaction::Token;
 
 use crate::{BridgeBurnWitness, BurnVerification, GuestInput, RelationWitness};
 
-// v2 adds the per-burn verification mode tag (anchored vs certified).
-const WIRE_VERSION: u32 = 2;
+// Each group uses a 32-byte nonce, digest and gross amount.
+const WIRE_VERSION: u32 = 4;
 
 pub fn encode_guest_input(input: &GuestInput) -> Vec<u8> {
     let mut out = Vec::new();
@@ -29,7 +29,9 @@ pub fn encode_guest_input(input: &GuestInput) -> Vec<u8> {
     }
     put_len(&mut out, input.sorted_lock_refs.len());
     for lock_ref in &input.sorted_lock_refs {
-        put_lock_ref(&mut out, lock_ref);
+        out.extend_from_slice(&lock_ref.nonce);
+        out.extend_from_slice(&lock_ref.digest);
+        out.extend_from_slice(&lock_ref.gross_amount);
     }
     put_len(&mut out, input.witness.accumulator_witnesses.len());
     for witness in &input.witness.accumulator_witnesses {
@@ -98,11 +100,6 @@ fn put_return_leaf(out: &mut Vec<u8>, leaf: &ReturnLeaf) {
     out.extend_from_slice(&leaf.fee_recipient);
     out.extend_from_slice(&leaf.fee_amount);
     put_u64(out, leaf.deadline);
-}
-
-fn put_lock_ref(out: &mut Vec<u8>, lock_ref: &SourceLockRef) {
-    put_u64(out, lock_ref.nonce);
-    out.extend_from_slice(&lock_ref.digest);
 }
 
 fn put_accumulator_witness(out: &mut Vec<u8>, witness: &NonMembershipWitness) {
@@ -216,7 +213,7 @@ impl<'a> Cursor<'a> {
         self.take(len)
     }
 
-    fn vec<T>(&mut self, f: fn(&mut Self) -> Result<T>) -> Result<Vec<T>> {
+    fn vec<T>(&mut self, mut f: impl FnMut(&mut Self) -> Result<T>) -> Result<Vec<T>> {
         let len = usize::try_from(self.u32()?).map_err(|_| BridgeCoreError::WireDecodeFailed)?;
         let mut values = Vec::with_capacity(len);
         for _ in 0..len {
@@ -265,8 +262,9 @@ impl<'a> Cursor<'a> {
 
     fn lock_ref(&mut self) -> Result<SourceLockRef> {
         Ok(SourceLockRef {
-            nonce: self.u64()?,
+            nonce: self.array()?,
             digest: self.array()?,
+            gross_amount: self.array()?,
         })
     }
 

@@ -3,7 +3,9 @@ use alloc::vec::Vec;
 use num_bigint::BigUint;
 use tiny_keccak::{Hasher, Keccak};
 use unicity_token::api::bft::{RootTrustBase, UnicityCertificate};
-use unicity_token::cbor::{encode_array, encode_null, encode_tag, encode_uint, DecodeLimits, Decoder};
+use unicity_token::cbor::{
+    encode_array, encode_null, encode_tag, encode_uint, DecodeLimits, Decoder,
+};
 use unicity_token::crypto::hash::sha256;
 use unicity_token::payment::{
     split_output_commitment, AssetId, PaymentAssetCollection, SplitManifest, SplitMintJustification,
@@ -57,7 +59,11 @@ pub fn decode_bridged_payment_data(
 pub fn encode_bridged_payment_data(assets: &PaymentAssetCollection) -> Vec<u8> {
     encode_tag(
         WALLET_VALUE_TAG,
-        &encode_array(&[&encode_uint(WALLET_VALUE_VERSION), &assets.to_cbor(), &encode_null()]),
+        &encode_array(&[
+            &encode_uint(WALLET_VALUE_VERSION),
+            &assets.to_cbor(),
+            &encode_null(),
+        ]),
     )
 }
 
@@ -78,7 +84,7 @@ pub struct BridgeLockJustification {
     pub txid: [u8; 32],
     pub log_index: u64,
     pub amount: u64,
-    pub nonce: u64,
+    pub nonce: [u8; 32],
 }
 
 impl BridgeLockJustification {
@@ -113,17 +119,16 @@ impl BridgeLockJustification {
             amount: items[6]
                 .uint()
                 .map_err(|_| BridgeExtError::BridgeLockJustificationMalformed)?,
-            nonce: items[7]
-                .uint()
-                .map_err(|_| BridgeExtError::BridgeLockJustificationMalformed)?,
+            nonce: decode_lock_nonce(items[7])?,
         })
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BridgeLockObligation {
-    pub nonce: u64,
+    pub nonce: [u8; 32],
     pub digest: [u8; 32],
+    pub locked_amount: u64,
 }
 
 pub type PaymentDataDecoder =
@@ -179,6 +184,7 @@ pub fn bridge_lock_obligation(
     Ok(BridgeLockObligation {
         nonce: justification.nonce,
         digest,
+        locked_amount: justification.amount,
     })
 }
 
@@ -374,7 +380,7 @@ pub fn bridge_lock_obligations_for_token_certified(
 
 pub fn lock_digest(
     config: &BridgeConfig,
-    nonce: u64,
+    nonce: [u8; 32],
     amount: &[u8; 32],
     token_id: &[u8; 32],
     recipient_commitment: &[u8; 32],
@@ -383,7 +389,7 @@ pub fn lock_digest(
         AbiValue::Str(DOMAIN_LOCK),
         AbiValue::U64(config.source_chain_id),
         AbiValue::Address(config.vault),
-        AbiValue::U256(u256_from_u64(nonce)),
+        AbiValue::U256(nonce),
         AbiValue::Address(config.asset),
         AbiValue::Bytes32(config.token_type),
         AbiValue::Bytes32(config.coin_id),
@@ -391,6 +397,24 @@ pub fn lock_digest(
         AbiValue::Bytes32(*token_id),
         AbiValue::Bytes32(*recipient_commitment),
     ]))
+}
+
+fn decode_lock_nonce(decoder: Decoder<'_>) -> Result<[u8; 32]> {
+    if let Ok(value) = decoder.uint() {
+        return Ok(u256_from_u64(value));
+    }
+    let malformed = |_| BridgeExtError::BridgeLockJustificationMalformed;
+    let magnitude = decoder
+        .expect_tag(2)
+        .and_then(|item| item.bytes_value())
+        .map_err(malformed)?;
+    // Tag 2 is reserved for values that cannot use a major type 0 integer.
+    if !(9..=32).contains(&magnitude.len()) || magnitude[0] == 0 {
+        return Err(BridgeExtError::BridgeLockJustificationMalformed);
+    }
+    let mut nonce = [0; 32];
+    nonce[32 - magnitude.len()..].copy_from_slice(magnitude);
+    Ok(nonce)
 }
 
 fn bytes_n<const N: usize>(decoder: Decoder<'_>) -> Result<[u8; N]> {
@@ -480,16 +504,23 @@ fn keccak256(input: &[u8]) -> [u8; 32] {
 
 #[cfg(test)]
 mod value_payload_tests {
-    use super::{decode_bridged_payment_data, encode_bridged_payment_data, BridgeLockJustification};
+    use super::{
+        decode_bridged_payment_data, encode_bridged_payment_data, BridgeLockJustification,
+    };
     use alloc::vec;
     use alloc::vec::Vec;
     use num_bigint::BigUint;
-    use unicity_token::cbor::{encode_array, encode_byte_string, encode_null, encode_tag, encode_uint};
+    use unicity_token::cbor::{
+        encode_array, encode_byte_string, encode_null, encode_tag, encode_uint,
+    };
     use unicity_token::payment::{Asset, AssetId, PaymentAssetCollection};
 
     fn assets() -> PaymentAssetCollection {
-        PaymentAssetCollection::create([Asset::new(AssetId::new(vec![0xab; 32]), BigUint::from(1_000_000u64))])
-            .unwrap()
+        PaymentAssetCollection::create([Asset::new(
+            AssetId::new(vec![0xab; 32]),
+            BigUint::from(1_000_000u64),
+        )])
+        .unwrap()
     }
 
     #[test]
@@ -507,7 +538,11 @@ mod value_payload_tests {
         assert_eq!(decode_bridged_payment_data(&no_memo).unwrap(), assets());
         let with_memo = encode_tag(
             39050,
-            &encode_array(&[&encode_uint(1), &assets().to_cbor(), &encode_byte_string(&[1, 2])]),
+            &encode_array(&[
+                &encode_uint(1),
+                &assets().to_cbor(),
+                &encode_byte_string(&[1, 2]),
+            ]),
         );
         assert_eq!(decode_bridged_payment_data(&with_memo).unwrap(), assets());
     }
@@ -516,9 +551,15 @@ mod value_payload_tests {
     fn rejects_the_bare_collection_and_other_versions() {
         // The BRIDGE_PROTO_VERSION 1 dialect: a bare collection is "no value".
         assert!(decode_bridged_payment_data(&assets().to_cbor()).is_err());
-        let v2 = encode_tag(39050, &encode_array(&[&encode_uint(2), &assets().to_cbor(), &encode_null()]));
+        let v2 = encode_tag(
+            39050,
+            &encode_array(&[&encode_uint(2), &assets().to_cbor(), &encode_null()]),
+        );
         assert!(decode_bridged_payment_data(&v2).is_err());
-        let other_tag = encode_tag(39048, &encode_array(&[&encode_uint(1), &assets().to_cbor(), &encode_null()]));
+        let other_tag = encode_tag(
+            39048,
+            &encode_array(&[&encode_uint(1), &assets().to_cbor(), &encode_null()]),
+        );
         assert!(decode_bridged_payment_data(&other_tag).is_err());
     }
 
@@ -536,6 +577,16 @@ mod value_payload_tests {
                 &encode_uint(7),
             ]),
         )
+    }
+
+    #[test]
+    fn rejects_noncanonical_or_out_of_range_lock_nonces() {
+        use unicity_token::cbor::{encode_byte_string, Decoder};
+
+        for magnitude in [vec![1; 8], vec![0; 9], vec![1; 33]] {
+            let item = encode_tag(2, &encode_byte_string(&magnitude));
+            assert!(super::decode_lock_nonce(Decoder::new(&item)).is_err());
+        }
     }
 
     #[test]

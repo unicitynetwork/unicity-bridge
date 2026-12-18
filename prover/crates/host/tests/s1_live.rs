@@ -71,7 +71,10 @@ fn s1_verifies_live_certified_token() {
         .or_else(|| nonce.as_str().and_then(|s| s.parse().ok()))
         .expect("nonce");
     assert_eq!(refs.len(), 1);
-    assert_eq!(refs[0].nonce, expected_nonce);
+    assert_eq!(
+        refs[0].nonce,
+        bridge_return_core::u256_from_u64(expected_nonce)
+    );
     assert_eq!(refs[0].digest.to_vec(), n(&json["lock"], "lockDigest"));
 }
 

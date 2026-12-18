@@ -515,6 +515,7 @@ mod tests {
             lock_refs: vec![LockRefHex {
                 nonce: "0x7".to_string(),
                 digest: "0xab".to_string(),
+                gross_amount: "0x01".to_string(),
             }],
         };
         let rejected = simulator(

@@ -3,6 +3,7 @@ const path = require("path");
 const crypto = require("crypto");
 const ethers = require("ethers");
 const { loadEnv } = require("./env");
+const { requireGroupedVkey, groupedConfigHash, verifyVaultPins } = require("./deploy-pins");
 
 const LOCK_DOMAIN = "0x158b847f78b3910a5f5f42820de61abba1bf5ae1fbb29dabfba09118f393f932";
 const NULLIFIER_DOMAIN = "0xd4530e4ea58fc8e38f84506e62b421476c3eeec70f4cbebefc32688a510e2d5d";
@@ -77,6 +78,7 @@ async function deployVerifier({ signer }) {
 }
 
 async function deployVault({ env, chainId, signer, address: admin }, asset, vkey) {
+  vkey = requireGroupedVkey(vkey, "usage: vault <asset> <vkey>");
   const verifier = env.ETH_SP1_GATEWAY;
   if (!verifier) throw new Error("ETH_SP1_GATEWAY not set in .env");
   const pullPayments = env.ETH_PULL_PAYMENTS === "1";
@@ -85,9 +87,14 @@ async function deployVault({ env, chainId, signer, address: admin }, asset, vkey
   const factory = new ethers.ContractFactory(VAULT.abi, VAULT.bytecode, signer);
   const c = await factory.deploy(cfg, verifier, vkey, admin, pullPayments);
   const tx = c.deploymentTransaction();
-  const address = await deployed("UnicityBridgeVault", tx, await tx.wait());
+  const receipt = await tx.wait();
+  const address = receipt.contractAddress;
   const vault = new ethers.Contract(address, VAULT.abi, signer);
-  console.log(`  CONFIG_HASH ${await vault.CONFIG_HASH()}`);
+  const configHash = groupedConfigHash(cfg, address);
+  await verifyVaultPins(() => vault.VKEY(), () => vault.CONFIG_HASH(), vkey, configHash);
+  await deployed("UnicityBridgeVault", tx, receipt);
+  console.log(`  verified VKEY:        ${vkey}`);
+  console.log(`  verified CONFIG_HASH: ${configHash}`);
   console.log(`  tokenType   ${cfg.tokenType}`);
   console.log(`  coinId      ${cfg.coinId}`);
   return address;
@@ -177,18 +184,18 @@ async function freeze({ env, chainId, provider }, vaultAddr) {
 }
 
 async function main() {
-  const ctx = context();
   const cmd = process.argv[2] || "balance";
+  const a = process.argv.slice(3);
+  const vkey = cmd === "vault" ? requireGroupedVkey(a[1], "usage: vault <asset> <vkey>") : undefined;
+  const ctx = context();
   const bal = await ctx.provider.getBalance(ctx.address);
   console.log(`Deployer ${ctx.address}: ${ethers.formatEther(bal)} ETH on ${ctx.rpc} (chain ${ctx.chainId})`);
-  const a = process.argv.slice(3);
   switch (cmd) {
     case "balance": return;
     case "mock-asset": return deployMockAsset(ctx);
     case "verifier": return deployVerifier(ctx);
     case "vault": {
-      if (a.length < 2) throw new Error("usage: vault <asset> <vkey>");
-      return deployVault(ctx, ethers.getAddress(a[0]), a[1]);
+      return deployVault(ctx, ethers.getAddress(a[0]), vkey);
     }
     case "allow-trust-base": {
       if (a.length < 2) throw new Error("usage: allow-trust-base <vault> <hash>");
@@ -215,7 +222,11 @@ async function main() {
   }
 }
 
-main().catch((e) => {
-  console.error(e.message || e);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((e) => {
+    console.error(e.message || e);
+    process.exit(1);
+  });
+}
+
+module.exports = { deployVault };

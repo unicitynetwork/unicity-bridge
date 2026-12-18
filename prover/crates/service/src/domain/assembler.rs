@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use bridge_return_core::{
     lock_ref_root, return_root, sum_amounts, BridgeConfig, PublicValues, ReturnLeaf, SourceLockRef,
 };
@@ -86,7 +84,6 @@ pub enum AssembleError {
 
 struct Merge {
     template: Option<(BridgeConfig, PublicValues)>,
-    taken: HashSet<u64>,
     leaves: Vec<ReturnLeaf>,
     lock_refs: Vec<SourceLockRef>,
     burns: Vec<bridge_return_guest::BridgeBurnWitness>,
@@ -101,7 +98,6 @@ pub fn assemble(
 ) -> Result<Assembled, AssembleError> {
     let mut merge = Merge {
         template: None,
-        taken: HashSet::new(),
         leaves: Vec::new(),
         lock_refs: Vec::new(),
         burns: Vec::new(),
@@ -117,7 +113,8 @@ pub fn assemble(
     let Some((config, template)) = merge.template else {
         return Err(AssembleError::AllExcluded(merge.excluded));
     };
-    merge.lock_refs.sort_by_key(|r| r.nonce);
+    merge.lock_refs = bridge_return_core::group_lock_refs(merge.lock_refs)
+        .map_err(|e| AssembleError::Precheck(format!("{e:?}")))?;
     let nullifiers: Vec<[u8; 32]> = merge.leaves.iter().map(|l| l.nullifier).collect();
     let next =
         s2::next_batch(acc, &nullifiers).map_err(|e| AssembleError::Accumulator(e.to_string()))?;
@@ -159,8 +156,6 @@ impl Merge {
     fn take(&mut self, burn: &Burn, input: GuestInput) {
         self.template
             .get_or_insert((input.config, input.public_values));
-        self.taken
-            .extend(input.sorted_lock_refs.iter().map(|r| r.nonce));
         self.leaves.extend(input.return_leaves);
         self.lock_refs.extend(input.sorted_lock_refs);
         self.burns.extend(input.witness.bridge_burns);
@@ -210,14 +205,10 @@ fn admit(
             acc.txids.get(&spent.nullifier).cloned(),
         ));
     }
-    if input
-        .sorted_lock_refs
-        .iter()
-        .any(|r| merge.taken.contains(&r.nonce))
-    {
-        return Err(invalid(
-            "lock nonce already used by another burn in the batch",
-        ));
+    for incoming in &input.sorted_lock_refs {
+        if merge.lock_refs.iter().any(|r| r.nonce == incoming.nonce && r.digest != incoming.digest) {
+            return Err(invalid("conflicting digests for the same lock nonce"));
+        }
     }
     Ok(input)
 }
@@ -425,6 +416,18 @@ mod tests {
         let rejected: Rejected =
             serde_json::from_str(r#"{"nullifier":"0x01","reason":"blocked"}"#).unwrap();
         assert_eq!(rejected.kind, RejectionKind::Recipient);
+    }
+
+    #[test]
+    fn assembles_sibling_burns_under_one_lock() {
+        let [left, right] = bridge_return_host::fixture::build_split_siblings_fixture();
+        let a = Burn::from_input("a".into(), &left, wire::encode_guest_input(&left));
+        let b = Burn::from_input("b".into(), &right, wire::encode_guest_input(&right));
+        let assembled = assemble(&[&a, &b], &empty(), &[]).unwrap();
+        assert_eq!(assembled.kept, vec!["a", "b"]);
+        assert!(assembled.excluded.is_empty());
+        assert_eq!(assembled.lock_refs.len(), 1);
+        assert_eq!(assembled.lock_refs[0].gross_amount, u256_from_u64(1_000_000));
     }
 
     #[test]

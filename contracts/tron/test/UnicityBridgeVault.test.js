@@ -31,7 +31,7 @@ function returnRoot(leaves) {
 function lockRefRoot(refs) {
   let buf = "0x";
   for (const r of refs) {
-    buf = ethers.concat([buf, abi.encode(["uint256", "bytes32"], [r[0], r[1]])]);
+    buf = ethers.concat([buf, abi.encode(["uint256", "bytes32", "uint256"], [r[0], r[1], r[2]])]);
   }
   return ethers.keccak256(buf);
 }
@@ -247,9 +247,9 @@ describe("UnicityBridgeVault — fulfillBatch (bridge-back, mock proof)", () => 
     const fee = 1_000n;
     const future = 1_900_000_000n; // > block.timestamp
     const leaf = [ethers.id("nul-1"), bob.address, amount, feeRcpt.address, fee, future];
-    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest]] });
+    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest, leaf[2]]] });
 
-    await expect(vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest]]))
+    await expect(vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest, leaf[2]]]))
       .to.emit(vault, "Released")
       .withArgs(ethers.id("nul-1"), bob.address, amount, feeRcpt.address, fee, future)
       .and.to.emit(vault, "BatchFulfilled")
@@ -268,9 +268,9 @@ describe("UnicityBridgeVault — fulfillBatch (bridge-back, mock proof)", () => 
 
     const amount = 400_000n;
     const leaf = [ethers.id("nul-1"), bob.address, amount, feeRcpt.address, 1_000n, 1n]; // deadline in the past
-    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest]] });
+    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest, leaf[2]]] });
 
-    await expect(vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest]]))
+    await expect(vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest, leaf[2]]]))
       .to.emit(vault, "Released")
       .withArgs(ethers.id("nul-1"), bob.address, amount, feeRcpt.address, 0n, 1n);
     expect(await asset.balanceOf(bob.address)).to.equal(amount); // full principal
@@ -282,10 +282,10 @@ describe("UnicityBridgeVault — fulfillBatch (bridge-back, mock proof)", () => 
     const nonce = await lockDeposit(vault, asset, alice, 1_000_000n, ethers.id("dep-1"));
     const digest = await vault.lockDigest(nonce);
     const leaf = [ethers.id("nul-1"), bob.address, 400_000n, ethers.ZeroAddress, 0n, 0n];
-    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest]] });
+    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest, leaf[2]]] });
 
-    await vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest]]);
-    await expect(vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest]])).to.be.revertedWith(
+    await vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest, leaf[2]]]);
+    await expect(vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest, leaf[2]]])).to.be.revertedWith(
       "vault: stale root"
     );
   });
@@ -295,8 +295,8 @@ describe("UnicityBridgeVault — fulfillBatch (bridge-back, mock proof)", () => 
     const nonce = await lockDeposit(vault, asset, alice, 1_000_000n, ethers.id("dep-1"));
     const digest = await vault.lockDigest(nonce);
     const leaf = [ethers.id("nul-1"), bob.address, 400_000n, ethers.ZeroAddress, 0n, 0n];
-    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest]] });
-    await vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest]]);
+    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest, leaf[2]]] });
+    await vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest, leaf[2]]]);
     expect(await asset.balanceOf(bob.address)).to.equal(400_000n);
   });
 
@@ -307,8 +307,8 @@ describe("UnicityBridgeVault — fulfillBatch (bridge-back, mock proof)", () => 
     const nonce = await lockDeposit(vault, asset, alice, 1_000_000n, ethers.id("dep-1"));
     const digest = await vault.lockDigest(nonce);
     const leaf = [ethers.id("nul-1"), bob.address, 400_000n, ethers.ZeroAddress, 0n, 0n];
-    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest]] });
-    await vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest]]);
+    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest, leaf[2]]] });
+    await vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest, leaf[2]]]);
     expect(await asset.balanceOf(bob.address)).to.equal(400_000n);
   });
 
@@ -318,10 +318,65 @@ describe("UnicityBridgeVault — fulfillBatch (bridge-back, mock proof)", () => 
     const nonce = await lockDeposit(vault, asset, alice, 1_000_000n, ethers.id("dep-1"));
     const digest = await vault.lockDigest(nonce);
     const leaf = [ethers.id("nul-1"), bob.address, 400_000n, ethers.ZeroAddress, 0n, 0n];
-    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest]] });
+    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest, leaf[2]]] });
 
-    await vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest]]);
+    await vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest, leaf[2]]]);
     expect(await asset.reentryBlocked()).to.equal(true);
+  });
+});
+
+describe("UnicityBridgeVault — per-lock gross settlement", () => {
+  for (const pullPayments of [false, true]) {
+    it(`debits one group for two payouts and their fees (pullPayments=${pullPayments})`, async () => {
+      const { vault, asset, alice, bob, feeRcpt } = await deployVault({ pullPayments });
+      const nonce = await lockDeposit(vault, asset, alice, 100n, ethers.id("shared"));
+      const independent = await lockDeposit(vault, asset, alice, 20n, ethers.id("independent"));
+      const leaves = [
+        [ethers.id("left"), bob.address, 60n, feeRcpt.address, 5n, 2n ** 40n],
+        [ethers.id("right"), bob.address, 40n, feeRcpt.address, 3n, 2n ** 40n],
+      ];
+      const refs = [[nonce, await vault.lockDigest(nonce), 100n]];
+      const { encoded } = await buildBatch(vault, { leaves, lockRefs: refs });
+      await expect(vault.fulfillBatch(encoded, "0x", leaves, refs))
+        .to.emit(vault, "BatchFulfilled").withArgs(ethers.ZeroHash, NEW_ROOT, 2, 100n);
+      expect(await vault.lockRemaining(nonce)).to.equal(0n);
+      expect(await vault.lockRemaining(independent)).to.equal(20n);
+      if (pullPayments) {
+        expect(await vault.owed(bob.address)).to.equal(92n);
+        expect(await vault.owed(feeRcpt.address)).to.equal(8n);
+      } else {
+        expect(await asset.balanceOf(bob.address)).to.equal(92n);
+        expect(await asset.balanceOf(feeRcpt.address)).to.equal(8n);
+      }
+    });
+  }
+
+  it("allows partial batches up to the lock amount and protects independent deposits", async () => {
+    const { vault, asset, alice, bob } = await deployVault();
+    const nonce = await lockDeposit(vault, asset, alice, 100n, ethers.id("shared"));
+    const independent = await lockDeposit(vault, asset, alice, 100n, ethers.id("other"));
+    const digest = await vault.lockDigest(nonce);
+    async function batch(label, amount, gross = amount) {
+      const leaves = [[ethers.id(label), bob.address, amount, ethers.ZeroAddress, 0n, 0n]];
+      const lockRefs = [[nonce, digest, gross]];
+      const { encoded } = await buildBatch(vault, { leaves, lockRefs, spentRootNew: ethers.id(label + "-root") });
+      return vault.fulfillBatch(encoded, "0x", leaves, lockRefs);
+    }
+
+    await batch("first", 60n);
+    expect(await vault.lockRemaining(nonce)).to.equal(40n);
+    const firstRoot = await vault.spentRoot();
+    await expect(batch("wrong-gross", 40n, 39n)).to.be.revertedWith("vault: lock gross amount mismatch");
+    expect(await vault.spentRoot()).to.equal(firstRoot);
+    expect(await vault.lockRemaining(nonce)).to.equal(40n);
+
+    await batch("second", 40n);
+    const finalRoot = await vault.spentRoot();
+    await expect(batch("excess", 1n)).to.be.revertedWith("vault: lock capacity exceeded");
+    expect(await vault.spentRoot()).to.equal(finalRoot);
+    expect(await vault.lockRemaining(nonce)).to.equal(0n);
+    expect(await vault.lockRemaining(independent)).to.equal(100n);
+    expect(await asset.balanceOf(bob.address)).to.equal(100n);
   });
 });
 
@@ -334,7 +389,7 @@ describe("UnicityBridgeVault — fulfillBatch reverts", () => {
     nonce = await lockDeposit(ctx.vault, ctx.asset, ctx.alice, 1_000_000n, ethers.id("dep-1"));
     digest = await ctx.vault.lockDigest(nonce);
     leaf = [ethers.id("nul-1"), ctx.bob.address, 400_000n, ctx.feeRcpt.address, 1_000n, 1_900_000_000n];
-    lockRefs = [[nonce, digest]];
+    lockRefs = [[nonce, digest, leaf[2]]];
   });
 
   async function fulfillWith(pvMutator, leavesArg = [leaf], refsArg = lockRefs) {
@@ -352,8 +407,8 @@ describe("UnicityBridgeVault — fulfillBatch reverts", () => {
     const n = await lockDeposit(bad.vault, bad.asset, bad.alice, 1_000_000n, ethers.id("d"));
     const d = await bad.vault.lockDigest(n);
     const lf = [ethers.id("n"), bad.bob.address, 1n, ethers.ZeroAddress, 0n, 0n];
-    const { encoded } = await buildBatch(bad.vault, { leaves: [lf], lockRefs: [[n, d]] });
-    await expect(bad.vault.fulfillBatch(encoded, "0x", [lf], [[n, d]])).to.be.revertedWith(
+    const { encoded } = await buildBatch(bad.vault, { leaves: [lf], lockRefs: [[n, d, lf[2]]] });
+    await expect(bad.vault.fulfillBatch(encoded, "0x", [lf], [[n, d, lf[2]]])).to.be.revertedWith(
       "mock: proof rejected"
     );
   });
@@ -407,7 +462,7 @@ describe("UnicityBridgeVault — fulfillBatch reverts", () => {
   });
 
   it("rejects a lock ref whose digest isn't the stored one", async () => {
-    const refs = [[nonce, ethers.id("wrong-digest")]];
+    const refs = [[nonce, ethers.id("wrong-digest"), leaf[2]]];
     const { encoded } = await buildBatch(ctx.vault, { leaves: [leaf], lockRefs: refs });
     await expect(ctx.vault.fulfillBatch(encoded, "0x", [leaf], refs)).to.be.revertedWith(
       "vault: lock digest mismatch"
@@ -418,8 +473,8 @@ describe("UnicityBridgeVault — fulfillBatch reverts", () => {
     const n2 = await lockDeposit(ctx.vault, ctx.asset, ctx.alice, 1_000n, ethers.id("dep-2"));
     const d2 = await ctx.vault.lockDigest(n2);
     const unsorted = [
-      [n2, d2],
-      [nonce, digest],
+      [n2, d2, 1_000n],
+      [nonce, digest, leaf[2]],
     ]; // n2 (1) before nonce (0) => not strictly increasing
     const { encoded } = await buildBatch(ctx.vault, { leaves: [leaf], lockRefs: unsorted });
     await expect(ctx.vault.fulfillBatch(encoded, "0x", [leaf], unsorted)).to.be.revertedWith(
@@ -427,8 +482,8 @@ describe("UnicityBridgeVault — fulfillBatch reverts", () => {
     );
 
     const dup = [
-      [nonce, digest],
-      [nonce, digest],
+      [nonce, digest, leaf[2]],
+      [nonce, digest, leaf[2]],
     ];
     const b2 = await buildBatch(ctx.vault, { leaves: [leaf], lockRefs: dup });
     await expect(ctx.vault.fulfillBatch(b2.encoded, "0x", [leaf], dup)).to.be.revertedWith(
@@ -494,10 +549,10 @@ describe("UnicityBridgeVault — pull-payment mode (§9 batch atomicity)", () =>
     const fee = 1_000n;
     const future = 1_900_000_000n;
     const leaf = [ethers.id("nul-1"), bob.address, amount, feeRcpt.address, fee, future];
-    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest]] });
+    const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs: [[nonce, digest, leaf[2]]] });
 
     // Settlement records the release and advances the root, but pays nothing yet.
-    await expect(vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest]]))
+    await expect(vault.fulfillBatch(encoded, "0x", [leaf], [[nonce, digest, leaf[2]]]))
       .to.emit(vault, "Released")
       .withArgs(ethers.id("nul-1"), bob.address, amount, feeRcpt.address, fee, future);
     expect(await asset.balanceOf(bob.address)).to.equal(0n);
@@ -538,7 +593,7 @@ describe("UnicityBridgeVault — pull-payment mode (§9 batch atomicity)", () =>
     const good = [ethers.id("nul-good"), bob.address, 400_000n, zero, 0n, 0n];
     const bad = [ethers.id("nul-bad"), carol.address, 300_000n, zero, 0n, 0n];
     const leaves = [good, bad];
-    const lockRefs = [[n0, d0], [n1, d1]];
+    const lockRefs = [[n0, d0, good[2]], [n1, d1, bad[2]]];
     const { encoded } = await buildBatch(vault, { leaves, lockRefs });
 
     // The whole batch settles even though carol can't receive the asset.
@@ -572,7 +627,7 @@ describe("UnicityBridgeVault — pull-payment mode (§9 batch atomicity)", () =>
     const good = [ethers.id("nul-good"), bob.address, 400_000n, zero, 0n, 0n];
     const bad = [ethers.id("nul-bad"), carol.address, 300_000n, zero, 0n, 0n];
     const leaves = [good, bad];
-    const lockRefs = [[n0, d0], [n1, d1]];
+    const lockRefs = [[n0, d0, good[2]], [n1, d1, bad[2]]];
     const { encoded } = await buildBatch(vault, { leaves, lockRefs });
 
     // carol's transfer reverts -> the entire batch reverts -> bob is NOT paid and
@@ -583,6 +638,8 @@ describe("UnicityBridgeVault — pull-payment mode (§9 batch atomicity)", () =>
     );
     expect(await asset.balanceOf(bob.address)).to.equal(0n);
     expect(await vault.spentRoot()).to.equal(ethers.ZeroHash);
+    expect(await vault.lockRemaining(n0)).to.equal(1_000_000n);
+    expect(await vault.lockRemaining(n1)).to.equal(1_000_000n);
   });
 });
 
@@ -607,7 +664,7 @@ describe("UnicityBridgeVault — custody moves exactly the recorded amount", () 
     const nonce = await lockDeposit(vault, asset, alice, 1_000_000n, ethers.id("dep-1"));
     const digest = await vault.lockDigest(nonce);
     const leaf = [ethers.id("nul-1"), bob.address, 400_000n, ethers.ZeroAddress, 0n, 0n];
-    const lockRefs = [[nonce, digest]];
+    const lockRefs = [[nonce, digest, leaf[2]]];
     const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs });
     return { encoded, leaf, lockRefs };
   }
@@ -649,7 +706,7 @@ describe("UnicityBridgeVault — custody moves exactly the recorded amount", () 
   it("push settlement keeps the root when the fee transfer returns false and pays nothing", async () => {
     const { vault, asset, alice, bob, feeRcpt } = await deployVault({ assetName: "MockFalseNoopTRC20" });
     const nonce = await lockDeposit(vault, asset, alice, 1_000_000n, ethers.id("dep-1"));
-    const lockRefs = [[nonce, await vault.lockDigest(nonce)]];
+    const lockRefs = [[nonce, await vault.lockDigest(nonce), 400_000n]];
     const leaf = [ethers.id("nul-1"), bob.address, 400_000n, feeRcpt.address, 1_000n, FAR_DEADLINE];
     const { encoded } = await buildBatch(vault, { leaves: [leaf], lockRefs });
     await asset.setBrokenFor(feeRcpt.address);
@@ -664,7 +721,7 @@ describe("UnicityBridgeVault — custody moves exactly the recorded amount", () 
     const { vault, asset, alice, bob } = await deployVault({ assetName: "MockFalseNoopTRC20" });
     const vaultAddr = await vault.getAddress();
     const nonce = await lockDeposit(vault, asset, alice, 1_000_000n, ethers.id("dep-1"));
-    const lockRefs = [[nonce, await vault.lockDigest(nonce)]];
+    const lockRefs = [[nonce, await vault.lockDigest(nonce), 500_000n]];
     const toVault = [ethers.id("nul-1"), vaultAddr, 300_000n, bob.address, 1_000n, FAR_DEADLINE];
     const feeToVault = [ethers.id("nul-2"), bob.address, 200_000n, vaultAddr, 2_000n, FAR_DEADLINE];
     const leaves = [toVault, feeToVault];

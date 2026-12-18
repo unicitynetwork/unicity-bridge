@@ -83,7 +83,7 @@ Users' deposit keys are their own; the bridge never holds them.
 ## 4. Configuration
 
 The single tracked record of a deployment is `deployments/<net>/<asset>.json`
-(the current one is `deployments/nile/nile-usdt-v2.json`). Three
+(the historical manifests record legacy vaults). Three
 implementations read the same values and a test in the prover
 (`crates/host/tests/nile_config.rs`) checks the file against the hash the
 contract committed on chain. If they ever disagree, nothing settles.
@@ -100,11 +100,11 @@ Service environment (defaults from `prover/docker/entrypoint.sh`):
 | Variable | Default | Meaning |
 |---|---|---|
 | `BRIDGE_RETURN_PROVE_MODE` | `precheck_only` | `sp1_groth16` for real proofs |
-| `BRIDGE_DEPLOYMENT_CONFIG` | `/app/deployments/nile/nile-usdt-v2.json` | the frozen deployment |
+| `BRIDGE_DEPLOYMENT_CONFIG` | required | the fresh grouped-settlement manifest. Compose sets it under `/app/deployments/` from required `BRIDGE_DEPLOYMENT`. |
 | `TRUST_BASE_PATH` | `/app/bft-trustbase.testnet2.json` | validator set the burns must verify under |
 | `UNICITY_GATEWAY`, `UNICITY_API_KEY` | testnet2 gateway, none | certificate source |
 | `BRIDGE_JUSTIFICATION_TAG` | `1330002` | the mint-reason tag of the bridged asset |
-| `BRIDGE_RETURN_STATE_DIR` | `/data/state` | the journal, on the `return-data` volume |
+| `BRIDGE_RETURN_STATE_DIR` | required | a dedicated journal directory for this deployment on the `return-data` volume, e.g. `/data/sepolia-usdc-grouped` |
 | `BRIDGE_RETURN_MAX_BATCH_SIZE`, `BRIDGE_RETURN_MAX_BATCH_BYTES` | `8`, `8388608` | most burns, and most summed input bytes, in one proof |
 | `BRIDGE_RETURN_IDLE_WAIT_SECS` | `0` | collection window before the first proof when the service is idle |
 | `BRIDGE_RETURN_COMMAND_TIMEOUT_SECS` | `600` | a relayer command (settle, simulate, events, confirm, receipt) that runs longer is killed and counts as a failed attempt. The relayers' `settle` stops waiting for the receipt 30 s before it and reports the transaction as unconfirmed, and the service then waits on that transaction (§5) |
@@ -124,6 +124,16 @@ Service environment (defaults from `prover/docker/entrypoint.sh`):
 
 ## 5. Running the service
 
+Set `BRIDGE_DEPLOYMENT` in `.env` to your fresh grouped-settlement manifest
+path relative to `deployments/` and `BRIDGE_RETURN_STATE_DIR` to a new directory
+under `/data` named for that deployment. Both settings are required. The service
+records its protocol version, config hash and proving mode in `bridge-state-version`
+before opening the journal. An unmarked directory containing state or a marker for
+another version, deployment or proving mode is refused. Use a fresh directory
+for a mode switch or an older marker. The service holds an exclusive lock on
+`bridge-state.lock` while using the directory. Keep the lock file in place and the
+old directory for the old service.
+
 ```
 docker compose up -d return-service        # from the repository root; reads .env
 docker logs -f bridge-return-service
@@ -132,7 +142,7 @@ curl localhost:8787/health
 
 Start in `precheck_only`. In that mode every burn is fully verified against
 the trust base and the deployment, queued and batched, and nothing is proven.
-Switch to `sp1_groth16` once the pipeline is confirmed, and empty
+Switch to `sp1_groth16` once the pipeline is confirmed, and select a separate
 `BRIDGE_RETURN_STATE_DIR` when you do: batches proven in precheck mode carry
 no proof and would otherwise sit at `proven` for good (the wallets re-post
 their burns on the resulting 404). The first proof
@@ -319,7 +329,7 @@ never checked against Nile (§8).
 `provingSinceMs`, `lastProofMs`, `averageProofMs`, `unconfirmedReleases`, `unconfirmedSettlements`, `maxBatchSize`,
 `idleWaitMs`, `proveMode`, `chainSync`. `GET /accumulator` returns `synced`, `spentRoot`, `spentCount`.
 Logs are structured (`RUST_LOG`, default info). The journal itself is readable:
-`jq -c 'keys[0]' /data/state/journal.jsonl` lists the event types.
+`jq -c 'keys[0]' "$BRIDGE_RETURN_STATE_DIR/journal.jsonl"` lists the event types.
 
 Worth alerting on:
 
@@ -378,18 +388,24 @@ network table and needs a release.
 
 **Prover program change.** Any change to the guest, including reading a new
 token format, changes the verifying key, and the key is immutable in the vault.
-The paper's procedure, followed on 2026-09-21:
+For a fresh grouped deployment, follow these steps.
 
 1. Build the program with the `guest-from-source` target of
-   `prover/Dockerfile`, commit its output to `prover/guest-elf/`, derive the
-   key, and record the program hash. The source build is not reproducible, so
-   the committed ELF is the program from then on.
+   `prover/Dockerfile`. Commit the ELF and its hash to `prover/guest-elf/`.
+   Derive the verifying key with `bridge-return-host sp1-vkey <elf>` and record
+   it in `bridge-return-sp1-guest.vkey`. CI checks the source build against the
+   committed ELF, and the host image checks the derived key against the pin.
 2. Deploy a new vault with `contracts/tron/scripts/deploy-nile.js real-vault
-   <asset> <vkey>`; the same verifier contract is reused. Freeze
+   <asset> <grouped-vkey>` or `contracts/tron/scripts/deploy-eth.js vault
+   <asset> <grouped-vkey>`, using the public key in
+   `prover/guest-elf/bridge-return-sp1-guest.vkey`. The CLI checks the deployed
+   `VKEY` and v2 `CONFIG_HASH` before reporting the vault configuration. Freeze
    `deployments/<net>/<asset>-vN.json` with the config the host derives
    (`emit-config`) and check it equals the on-chain `CONFIG_HASH`.
 3. Allow-list the current validator set on the new vault. Point the plugin
-   manifest, the wallet and the service at it.
+   manifest and wallet at the verified vault. Start the new service with an
+   explicit grouped `BRIDGE_DEPLOYMENT_CONFIG` and its own
+   `BRIDGE_RETURN_STATE_DIR` before enabling bridge-in.
 4. Stop bridge-in against the old vault. **Return every outstanding token
    through the old vault under the old program first**: the new vault knows
    nothing about the old locks. Value left in the old vault when it is

@@ -184,7 +184,7 @@ function readBatch(settle) {
       BigInt(l.fee_amount),
       BigInt(l.deadline),
     ]),
-    lockRefs: refs.map((r) => [BigInt(r.nonce), r.digest]),
+    lockRefs: refs.map((r) => [BigInt(r.nonce), r.digest, BigInt(r.gross_amount)]),
   };
 }
 
@@ -200,14 +200,14 @@ async function settle(bundlePath, settlePath) {
 
   const coder = ethers.AbiCoder.defaultAbiCoder();
   const funcSig =
-    "fulfillBatch(bytes,bytes,(bytes32,address,uint256,address,uint256,uint64)[],(uint256,bytes32)[])";
+    "fulfillBatch(bytes,bytes,(bytes32,address,uint256,address,uint256,uint64)[],(uint256,bytes32,uint256)[])";
   const rawParameter = coder
     .encode(
       [
         "bytes",
         "bytes",
         "tuple(bytes32,address,uint256,address,uint256,uint64)[]",
-        "tuple(uint256,bytes32)[]",
+        "tuple(uint256,bytes32,uint256)[]",
       ],
       [bundle.public_values, bundle.proof_bytes, leaves, lockRefs]
     )
@@ -269,21 +269,21 @@ async function settleFromStdin() {
     BigInt(l.feeAmount),
     BigInt(l.deadline),
   ]);
-  const lockRefs = (payload.lockRefs || []).map((r) => [BigInt(r.nonce), r.digest]);
+  const lockRefs = (payload.lockRefs || []).map((r) => [BigInt(r.nonce), r.digest, BigInt(r.grossAmount)]);
   console.error(
     `relayer settle --stdin: batch ${payload.batchId}, ${leaves.length} leaf(ves) on vault ${env.TRON_VAULT}`
   );
 
   const coder = ethers.AbiCoder.defaultAbiCoder();
   const funcSig =
-    "fulfillBatch(bytes,bytes,(bytes32,address,uint256,address,uint256,uint64)[],(uint256,bytes32)[])";
+    "fulfillBatch(bytes,bytes,(bytes32,address,uint256,address,uint256,uint64)[],(uint256,bytes32,uint256)[])";
   const rawParameter = coder
     .encode(
       [
         "bytes",
         "bytes",
         "tuple(bytes32,address,uint256,address,uint256,uint64)[]",
-        "tuple(uint256,bytes32)[]",
+        "tuple(uint256,bytes32,uint256)[]",
       ],
       [payload.publicValues, payload.proofBytes, leaves, lockRefs]
     )

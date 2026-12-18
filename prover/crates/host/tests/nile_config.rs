@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::Path;
 
-use bridge_return_core::{coin_id, config_hash, token_type, BridgeConfig};
+use bridge_return_core::{coin_id, config_hash, legacy_config_hash, token_type, BridgeConfig};
 use serde_json::Value;
 
 // The deployed vaults' CONFIG_HASH (UnicityBridgeVault on Nile, reason_tag
@@ -89,7 +89,8 @@ fn check_frozen(file: &str, onchain_config_hash: &str) {
 
     // config_hash re-derives AND equals both the recorded value and the on-chain
     // vault CONFIG_HASH — the cross-stack freeze (Rust prover == Solidity vault).
-    let derived = h(&config_hash(&cfg));
+    let derived = h(&legacy_config_hash(&cfg));
+    assert_ne!(derived, h(&config_hash(&cfg)));
     assert_eq!(
         derived,
         c["config_hash"].as_str().unwrap(),

@@ -11,8 +11,8 @@ pub mod sp1_log;
 use bridge_return_core::{
     burn_transition_id, coin_id, config_hash, domain_tag, lock_digest, nullifier,
     public_values_abi, public_values_digest, reason_cbor, reason_hash, recipient_commitment,
-    return_root, sorted_lock_ref_root, token_type, BridgeBackReason, BridgeConfig, LockRecord,
-    PublicValues, ReturnLeaf, SourceLockRef,
+    return_root, sorted_lock_ref_root, token_type, u256_from_u64, BridgeBackReason, BridgeConfig,
+    LockRecord, PublicValues, ReturnLeaf, SourceLockRef,
 };
 use bridge_return_guest::{
     execute, execute_wire, BridgeBurnWitness, BurnVerification, GuestInput, RelationWitness,
@@ -21,7 +21,9 @@ use bridge_return_sdk_ext::accumulator::{
     insert as accumulator_insert, verify_non_member, NonMembershipTerminal, NonMembershipWitness,
     SmtProofStep, EMPTY_TREE_ROOT,
 };
-use bridge_return_sdk_ext::bridge::decode_bridged_payment_data;
+use bridge_return_sdk_ext::bridge::{
+    decode_bridged_payment_data, BridgeLockJustification, TRON_USDT_LOCK_JUSTIFICATION_TAG,
+};
 use serde_json::Value;
 use thiserror::Error;
 use unicity_token::api::bft::{RootTrustBase, RootTrustBaseNodeInfo, UnicityCertificate};
@@ -55,10 +57,10 @@ pub fn check_vectors(root: &Path) -> Result<()> {
         )));
     }
     check_config(&read(root, "config/config-00.json")?)?;
-    check_lock(
-        &read(root, "lock/lock-00.json")?,
-        &read(root, "config/config-00.json")?,
-    )?;
+    let config = read(root, "config/config-00.json")?;
+    for name in ["lock-00", "lock-01", "lock-02", "lock-03"] {
+        check_lock(&read(root, &format!("lock/{name}.json"))?, &config)?;
+    }
     check_reason(&read(root, "reason/reason-00.json")?)?;
     check_nullifier(&read(root, "nullifier/nullifier-00.json")?)?;
     check_accumulator(&read(root, "accumulator/accumulator-00.json")?)?;
@@ -66,18 +68,9 @@ pub fn check_vectors(root: &Path) -> Result<()> {
         &read(root, "public/public-00.json")?,
         &read(root, "config/config-00.json")?,
     )?;
-    check_token(
-        &read(root, "token/token-00.json")?,
-        &read(root, "config/config-00.json")?,
-    )?;
-    check_token(
-        &read(root, "token/token-01.json")?,
-        &read(root, "config/config-00.json")?,
-    )?;
-    check_token(
-        &read(root, "token/token-02.json")?,
-        &read(root, "config/config-00.json")?,
-    )?;
+    for name in ["token-00", "token-01", "token-02", "token-03"] {
+        check_token(&read(root, &format!("token/{name}.json"))?, &config)?;
+    }
     check_value(&read(root, "value/value-00.json")?)?;
     println!("bridge return prover vectors ok");
     Ok(())
@@ -120,7 +113,7 @@ fn check_lock(lock: &Value, config: &Value) -> Result<()> {
     let output = &lock["out"];
     let recipient_cbor = bytes_field(input, "recipient_cbor")?;
     let record = LockRecord {
-        nonce: u64_field(input, "nonce")?,
+        nonce: nonce_field(input, "nonce")?,
         amount: b32_field(input, "amount")?,
         unicity_token_id: b32_field(input, "unicity_token_id")?,
         recipient_commitment: recipient_commitment(&recipient_cbor),
@@ -131,12 +124,45 @@ fn check_lock(lock: &Value, config: &Value) -> Result<()> {
         output,
         "recipient_commitment",
     )?;
-    eq_hex(
-        "lock_digest",
-        lock_digest(&cfg, &record),
-        output,
-        "lock_digest",
-    )
+    let digest = lock_digest(&cfg, &record);
+    eq_hex("lock_digest", digest, output, "lock_digest")?;
+    if output.get("justification_cbor").is_some() {
+        let wire = bytes_field(output, "justification_cbor")?;
+        let justification =
+            BridgeLockJustification::from_cbor_bytes(&wire, TRON_USDT_LOCK_JUSTIFICATION_TAG)
+                .map_err(|error| {
+                    HostError::Check(format!("lock justification vector: {error:?}"))
+                })?;
+        if justification.nonce != record.nonce
+            || u256_from_u64(justification.amount) != record.amount
+        {
+            return Err(HostError::Check(
+                "lock justification vector amount or nonce mismatch".to_string(),
+            ));
+        }
+        let sdk_digest = bridge_return_sdk_ext::bridge::lock_digest(
+            &bridge_return_sdk_ext::bridge::BridgeConfig {
+                source_chain_id: cfg.source_chain_id,
+                vault: cfg.vault,
+                asset: cfg.asset,
+                token_type: cfg.token_type,
+                coin_id: cfg.coin_id,
+            },
+            justification.nonce,
+            &record.amount,
+            &record.unicity_token_id,
+            &record.recipient_commitment,
+        );
+        eq_hex("SDK lock_digest", sdk_digest, output, "lock_digest")?;
+        let root = sorted_lock_ref_root(&[SourceLockRef {
+            nonce: justification.nonce,
+            digest,
+            gross_amount: record.amount,
+        }])
+        .map_err(|error| HostError::Check(format!("lock reference vector: {error:?}")))?;
+        eq_hex("lock_ref_root", root, output, "lock_ref_root")?;
+    }
+    Ok(())
 }
 
 fn check_value(v: &Value) -> Result<()> {
@@ -431,8 +457,9 @@ fn return_leaf_from_json(v: &Value) -> Result<ReturnLeaf> {
 
 fn lock_ref_from_json(v: &Value) -> Result<SourceLockRef> {
     Ok(SourceLockRef {
-        nonce: u64_field(v, "nonce")?,
+        nonce: nonce_field(v, "nonce")?,
         digest: b32_field(v, "digest")?,
+        gross_amount: b32_field(v, "gross_amount")?,
     })
 }
 
@@ -511,6 +538,13 @@ fn str_field<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
     v[field]
         .as_str()
         .ok_or_else(|| HostError::Check(format!("missing string field {field}")))
+}
+
+fn nonce_field(v: &Value, field: &str) -> Result<[u8; 32]> {
+    if let Some(value) = v[field].as_u64() {
+        return Ok(u256_from_u64(value));
+    }
+    b32_field(v, field)
 }
 
 fn u64_field(v: &Value, field: &str) -> Result<u64> {

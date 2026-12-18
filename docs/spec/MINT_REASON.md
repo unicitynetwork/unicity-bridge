@@ -71,9 +71,12 @@ stays 1:1):
   txid:           bstr,    // 32-byte Tron tx hash of the lock() call
   logIndex:       uint,    // index of the Lock event within that tx's logs
   amount:         uint,    // locked amount in token decimals; 1 ≤ amount ≤ 2^64−1 (the vault's lock() refuses more; at 18 decimals that is 18.446744073709551615 tokens)
-  nonce:          uint     // lock nonce assigned by the contract (from the event)
+  nonce:          uint256  // lock nonce assigned by the contract (from the event)
 ]
 ```
+
+Nonce values through the uint64 maximum use a CBOR unsigned integer. Larger
+values use CBOR tag 2 over a minimal big-endian byte string of 9 to 32 bytes.
 
 The justification carries only a **reference** to the on-chain lock plus the
 trust anchors. The values that matter for security — `tokenId`, `recipient`,

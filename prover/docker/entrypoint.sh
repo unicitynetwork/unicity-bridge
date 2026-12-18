@@ -1,14 +1,14 @@
 #!/bin/sh
 set -eu
 : "${BRIDGE_RETURN_BIND:=0.0.0.0:8787}"
-: "${BRIDGE_DEPLOYMENT_CONFIG:=/app/deployments/nile/nile-usdt-v2.json}"
+: "${BRIDGE_DEPLOYMENT_CONFIG:?set a deployment manifest for the grouped-settlement vault}"
 : "${TRUST_BASE_PATH:=/app/bft-trustbase.testnet2.json}"
 : "${BRIDGE_RETURN_PROVE_MODE:=precheck_only}"
 : "${SP1_GUEST_ELF:=/app/sp1/bridge-return-sp1-guest}"
 : "${SP1_PROVER:=cpu}"
 : "${SP1_CIRCUIT_MODE:=release}"
 : "${BRIDGE_RETURN_PROOF_DIR:=/data/proofs}"
-: "${BRIDGE_RETURN_STATE_DIR:=/data/state}"
+: "${BRIDGE_RETURN_STATE_DIR:?set a state directory for this grouped-settlement deployment}"
 : "${BRIDGE_RETURN_IDLE_WAIT_SECS:=0}"
 : "${BRIDGE_RETURN_MAX_BATCH_SIZE:=8}"
 : "${BRIDGE_RETURN_MAX_BATCH_BYTES:=8388608}"

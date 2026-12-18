@@ -131,15 +131,16 @@ fn main() {
         PaymentAssetCollection::from_cbor_bytes,
     )
     .expect("bridge_lock_obligation");
-    ok &= obligation.nonce == s(lock, "nonce").parse::<u64>().unwrap();
+    let nonce = num_bigint::BigUint::from_bytes_be(&obligation.nonce).to_string();
+    ok &= nonce == s(lock, "nonce");
     println!(
         "  [{}] obligation.nonce  rust={} ts={}",
-        if obligation.nonce == s(lock, "nonce").parse::<u64>().unwrap() {
+        if nonce == s(lock, "nonce") {
             "PASS"
         } else {
             "FAIL"
         },
-        obligation.nonce,
+        nonce,
         s(lock, "nonce"),
     );
     ok &= check(

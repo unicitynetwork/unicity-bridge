@@ -57,15 +57,15 @@ async function main() {
   const coder = ethers.AbiCoder.defaultAbiCoder();
   const nullifier = ethers.keccak256(ethers.toUtf8Bytes("smoke-nullifier-" + nonce));
   const leaf = [nullifier, meEvm, AMOUNT, "0x" + "00".repeat(20), 0n, 0n];
-  const lockRef = [nonce, digest];
+  const lockRef = [nonce, digest, AMOUNT];
   const returnRoot = ethers.keccak256(coder.encode(["bytes32", "address", "uint256", "address", "uint256", "uint64"], leaf));
-  const lockRefRoot = ethers.keccak256(coder.encode(["uint256", "bytes32"], lockRef));
+  const lockRefRoot = ethers.keccak256(coder.encode(["uint256", "bytes32", "uint256"], lockRef));
   const spentRootNew = ethers.keccak256(ethers.toUtf8Bytes("smoke-spent-new-" + nonce));
   const pv = [domainTag, configHash, TRUST_BASE_HASH, spentRoot, spentRootNew, returnRoot, lockRefRoot, 1, AMOUNT];
   const publicValues = coder.encode(["tuple(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,uint32,uint256)"], [pv]);
-  const funcSig = "fulfillBatch(bytes,bytes,(bytes32,address,uint256,address,uint256,uint64)[],(uint256,bytes32)[])";
+  const funcSig = "fulfillBatch(bytes,bytes,(bytes32,address,uint256,address,uint256,uint64)[],(uint256,bytes32,uint256)[])";
   const rawParameter = coder
-    .encode(["bytes", "bytes", "tuple(bytes32,address,uint256,address,uint256,uint64)[]", "tuple(uint256,bytes32)[]"], [publicValues, "0x", [leaf], [lockRef]])
+    .encode(["bytes", "bytes", "tuple(bytes32,address,uint256,address,uint256,uint64)[]", "tuple(uint256,bytes32,uint256)[]"], [publicValues, "0x", [leaf], [lockRef]])
     .slice(2);
 
   const balBefore = BigInt((await usdt.balanceOf(me).call()).toString());

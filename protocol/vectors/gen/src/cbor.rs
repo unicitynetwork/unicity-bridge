@@ -9,6 +9,17 @@ pub fn uint(n: u64) -> Vec<u8> {
     head(0, n)
 }
 
+/// Unsigned 256-bit value in preferred CBOR form.
+pub fn uint256(word: &[u8; 32]) -> Vec<u8> {
+    let magnitude = &word[word.iter().position(|byte| *byte != 0).unwrap_or(32)..];
+    if magnitude.len() <= 8 {
+        return uint(u64::from_be_bytes(word[24..].try_into().unwrap()));
+    }
+    let mut out = tag(2);
+    out.extend(bytes(magnitude));
+    out
+}
+
 /// major type 2: byte string.
 pub fn bytes(b: &[u8]) -> Vec<u8> {
     let mut v = head(2, b.len() as u64);

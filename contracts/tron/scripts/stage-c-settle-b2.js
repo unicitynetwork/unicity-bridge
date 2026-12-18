@@ -61,7 +61,7 @@ async function main() {
       if (nonce !== BigInt(seed.nonce)) throw new Error(`nextNonce ${nonce} != seed nonce ${seed.nonce}; use a fresh vault`);
       console.log(`lock nonce ${seed.nonce}:`, (await receipt(await v.lock(String(seed.amount), seed.unicity_token_id, seed.recipient_commitment).send({ feeLimit: 300_000_000 })))?.receipt?.result);
       const onchain = norm(await v.lockDigest(String(seed.nonce)).call());
-      const expected = S.lock_refs.find((r) => Number(r.nonce) === Number(seed.nonce)).digest;
+      const expected = S.lock_refs.find((r) => BigInt(r.nonce) === BigInt(seed.nonce)).digest;
       const match = onchain.toLowerCase() === expected.toLowerCase();
       ok = ok && match;
       console.log(`  lockDigest[${seed.nonce}] ${match ? "MATCH ✅" : "MISMATCH ❌"}`);
@@ -74,9 +74,9 @@ async function main() {
     const bundle = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
     const coder = ethers.AbiCoder.defaultAbiCoder();
     const leaves = S.leaves.map((L) => [L.nullifier, L.recipient, BigInt(L.amount), L.fee_recipient, BigInt(L.fee_amount), BigInt(L.deadline)]);
-    const lockRefs = S.lock_refs.map((r) => [BigInt(r.nonce), r.digest]);
-    const funcSig = "fulfillBatch(bytes,bytes,(bytes32,address,uint256,address,uint256,uint64)[],(uint256,bytes32)[])";
-    const rawParameter = coder.encode(["bytes", "bytes", "tuple(bytes32,address,uint256,address,uint256,uint64)[]", "tuple(uint256,bytes32)[]"], [bundle.public_values, bundle.proof_bytes, leaves, lockRefs]).slice(2);
+    const lockRefs = S.lock_refs.map((r) => [BigInt(r.nonce), r.digest, BigInt(r.gross_amount)]);
+    const funcSig = "fulfillBatch(bytes,bytes,(bytes32,address,uint256,address,uint256,uint64)[],(uint256,bytes32,uint256)[])";
+    const rawParameter = coder.encode(["bytes", "bytes", "tuple(bytes32,address,uint256,address,uint256,uint64)[]", "tuple(uint256,bytes32,uint256)[]"], [bundle.public_values, bundle.proof_bytes, leaves, lockRefs]).slice(2);
     const balBefore = BigInt((await asset.balanceOf(meHex).call()).toString());
     const built = await tw.transactionBuilder.triggerSmartContract(vaultHex, funcSig, { feeLimit: 1_000_000_000, rawParameter }, [], meHex);
     const res = await tw.trx.sendRawTransaction(await tw.trx.sign(built.transaction));

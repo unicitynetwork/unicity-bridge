@@ -90,8 +90,7 @@ The design gives:
 
 - O(1) source-chain replay storage: one `bytes32 spentRoot`.
 - O(1) source-chain proof verification per batch: one Groth16 verification.
-- O(uniqueLocks) source-chain lock checks: one `SLOAD` per unique source lock
-  digest referenced by the batch.
+- O(uniqueLocks) source-chain lock checks and debits, once per lock group.
 - O(B) source-chain settlement work: calldata hashing, deadline/fee checks, and
   ERC-20 transfers for `B` public leaves.
 
@@ -175,7 +174,7 @@ asset fields independently:
 
 ```text
 configHash = keccak256(abi.encode(
-  "unicity-bridge-return-config:v1",
+  "unicity-bridge-return-config:v2",
   sourceChainId,
   vault,
   asset,
@@ -216,6 +215,7 @@ struct LockRecord {
 }
 
 mapping(uint256 => bytes32) public lockDigest; // lock nonce => digest
+mapping(uint256 => uint256) public lockRemaining; // initialized to the deposited amount
 uint256 public nextLockNonce;
 ```
 
@@ -354,12 +354,13 @@ nullifier.
 pub struct SourceLockRef {
     pub nonce:  U256,
     pub digest: [u8; 32],
+    pub gross_amount: U256,
 }
 ```
 
 `lock_ref_root` is the keccak hash of fixed-width ABI encodings of
 `SourceLockRef[]`, sorted by `nonce` and with duplicate nonces rejected. The
-vault enforces the same sorted-unique rule before checking storage.
+vault enforces the same sorted-unique rule before debiting each lock's remaining balance.
 
 The public commitment helpers for `return_root` and `lock_ref_root` are not
 deployment-configurable in v1. They are part of the circuit verification key,
@@ -546,7 +547,10 @@ Checks:
 1. Construct one `ReturnLeaf` per burn in the exact order used for accumulator
    insertion.
 2. Compute `return_root`.
-3. Deduplicate and sort source lock refs by nonce, then compute `lock_ref_root`.
+3. Group burns by source-lock nonce, require a common digest and lock amount,
+   and sum each group's gross amounts with overflow checks. Refuse a group
+   above its authenticated lock amount. Sort the groups by nonce and commit
+   their nonces, digests and gross amounts in `lock_ref_root`.
 4. Compute `total_amount`.
 
 Output:
@@ -620,6 +624,7 @@ contract ReturnVault {
     IERC20  public immutable ASSET;
 
     mapping(uint256 => bytes32) public lockDigest;       // set at bridge-in
+    mapping(uint256 => uint256) public lockRemaining;    // initialized at bridge-in
     mapping(bytes32 => bool)    public trustBaseAllowed; // timelocked governance
     bytes32 public spentRoot;                            // init = EMPTY_TREE_ROOT
 
@@ -644,7 +649,7 @@ contract ReturnVault {
         DOMAIN_TAG = _domainTag;
         ASSET = IERC20(cfg.asset);
         CONFIG_HASH = keccak256(abi.encode(
-            "unicity-bridge-return-config:v1",
+            "unicity-bridge-return-config:v2",
             cfg.sourceChainId, cfg.vault, cfg.asset, cfg.tokenType, cfg.coinId,
             cfg.bridgeBackReasonTag, cfg.lockDigestDomain, cfg.nullifierDomain));
         spentRoot = EMPTY_TREE_ROOT;
@@ -668,8 +673,13 @@ contract ReturnVault {
         require(keccakLockRefs(lockRefs) == p.lockRefRoot, "lock refs");
         require(_lockRefsSortedUnique(lockRefs),           "lock order");
 
+        uint256 gross;
         for (uint256 i = 0; i < lockRefs.length; ++i) {
-            require(lockDigest[lockRefs[i].nonce] == lockRefs[i].digest, "lock");
+            SourceLockRef calldata ref = lockRefs[i];
+            require(lockDigest[ref.nonce] == ref.digest, "lock");
+            require(ref.grossAmount > 0 && ref.grossAmount <= lockRemaining[ref.nonce], "capacity");
+            lockRemaining[ref.nonce] -= ref.grossAmount;
+            gross += ref.grossAmount;
         }
 
         uint256 total;
@@ -677,7 +687,7 @@ contract ReturnVault {
             require(leaves[i].feeAmount <= leaves[i].amount, "fee");
             total += leaves[i].amount;
         }
-        require(total == p.totalAmount, "total");
+        require(total == p.totalAmount && gross == total, "total");
 
         spentRoot = p.spentRootNew;
         emit BatchFulfilled(p.spentRootOld, p.spentRootNew, p.returnRoot, leaves.length);
@@ -787,8 +797,7 @@ anyone can rebuild the accumulator from public events and continue.
 - Use `configHash` to reduce public-value decoding and config comparisons.
 - Publish nullifiers in return leaves to preserve accumulator reconstructability.
 - Use one anchor root per batch and compact anchored inclusion proofs.
-- Deduplicate and sort lock refs so the vault performs one `SLOAD` per unique
-  source lock.
+- Group by nonce and sort so each source-lock digest and remaining balance are checked once.
 - Keep submit-and-execute settlement so the vault stores no batch roots.
 
 ### 11.2 Batching

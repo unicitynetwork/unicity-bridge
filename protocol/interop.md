@@ -7,7 +7,7 @@ not fixed here. It refines [`../ZK_BACK3.md`](../ZK_BACK3.md) §2, §5, §14 and
 yellowpaper `appendix-bridging.tex` "Shared Parameters" table into a frozen,
 testable form.
 
-**Version:** `BRIDGE_PROTO_VERSION = 2` — decisions below are fixed; vectors are
+**Version:** `BRIDGE_PROTO_VERSION = 4` — decisions below are fixed; vectors are
 published at M0. Every repo pins this constant; the conformance vectors are tagged
 with it.
 
@@ -55,7 +55,7 @@ config = (
 )
 
 configHash = K(abi.encode(
-  "unicity-bridge-return-config:v1",
+  "unicity-bridge-return-config:v2",
   sourceChainId, vault, asset, tokenType, coinId,
   reasonTag, lockDomain, nullifierDomain))
 ```
@@ -132,10 +132,15 @@ lockDigest[nonce] = K(abi.encode(
   asset, tokenType, coinId, amount, unicityTokenId, recipientCommitment))
 ```
 
-- **Vault** stores `lockDigest[nonce]` at lock time and the public
-  `Lock` event keeps emitting the full fields for the TS verifier and explorers.
-- **Circuit** reconstructs `LockRecord` from the certified genesis + `config`,
-  recomputes `lockDigest`, and exports `(nonce, digest)` as a public lock ref.
+- **Vault** stores `lockDigest[nonce]` and initializes `lockRemaining[nonce]`
+  to the deposit amount. The public `Lock` event carries the full lock fields.
+- **Circuit** reconstructs the lock from the certified genesis and config.
+  For each burn it verifies the source digest and the burn's gross amount.
+  It groups by nonce, requires equal digests and authenticated lock amounts
+  within each group, and checks that the checked gross sum fits the lock.
+- The mint justification encodes the nonce as a CBOR unsigned integer through
+  `2^64−1`, then as tag 2 with a shortest unsigned big-endian byte string
+  of 9 to 32 bytes. The locked amount stays within the vault's uint64 limit.
 - **`recipientCommitment`** is `SHA256(recipientCbor)` — already implemented in
   `packages/bridge-plugin/src/identifiers.ts::recipientCommitment`. The circuit
   and vault use the same definition.
@@ -261,12 +266,16 @@ ReturnLeaf    = (nullifier:bytes32, recipient:address, amount:uint256,
                  feeRecipient:address, feeAmount:uint256, deadline:uint64)
 returnRoot    = K( fixed-width abi.encode of ReturnLeaf[] in submission order )
 
-SourceLockRef = (nonce:uint256, digest:bytes32)
+SourceLockRef = (nonce:uint256, digest:bytes32, grossAmount:uint256)
 lockRefRoot   = K( fixed-width abi.encode of SourceLockRef[] sorted by nonce, dups rejected )
 ```
 
 The vault recomputes `returnRoot`/`lockRefRoot` from calldata and checks
-equality; it enforces the sorted-unique rule on lock refs independently.
+equality. For each sorted, unique group it checks the stored lock digest and
+debits `grossAmount` from `lockRemaining[nonce]`, rejecting a zero amount or
+a debit above the remaining balance. The group gross amounts must sum to
+the settlement total. Groups account for the whole leaf amount, including any
+fee. Debits and the nullifier-root update roll back if settlement reverts.
 
 > **Note on `domainTag` (FIXED):** ZK_BACK3 carries an explicit `domainTag`; the
 > tex folds it into `configHash`. Normative: keep the explicit `domainTag` (matches
@@ -304,7 +313,12 @@ equality; it enforces the sorted-unique rule on lock refs independently.
 - **Replay guard** is exactly `spentRootOld == spentRoot` on-chain; success sets
   `spentRoot = spentRootNew` once per batch.
 - **Batch atomicity** is a liveness property: a reverting recipient reverts the
-  batch, leaving `spentRoot` unchanged and no nullifier consumed.
+  batch, leaving the lock balances and `spentRoot` unchanged.
+
+The grouped settlement protocol uses the `unicity-bridge-return-config:v2`
+configuration domain and guest wire version 4. The vault ABI carries the third
+word on each lock reference. It requires a freshly deployed vault with the
+rebuilt guest's verifying key and an empty accumulator and lock state.
 
 ---
 

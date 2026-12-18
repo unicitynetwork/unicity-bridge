@@ -47,14 +47,18 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release -p bridge-return-host -p bridge-return-service \
       --features bridge-return-host/sp1 \
  && mkdir -p /out/bin && cp target/release/bridge-return-host target/release/bridge-return-service /out/bin/
-ARG GUEST_DEPLOYMENT=sepolia/sepolia-usdc.json
+ARG GUEST_DEPLOYMENT
 COPY deployments/ /src/deployments/
 RUN cd /src/prover/guest-elf && sha256sum -c bridge-return-sp1-guest.sha256 \
  && mkdir -p /out/sp1 && cp bridge-return-sp1-guest /out/sp1/bridge-return-sp1-guest
-RUN /out/bin/bridge-return-host sp1-vkey /out/sp1/bridge-return-sp1-guest | tee /out/sp1/vkey.json \
- && node_vkey=$(sed -n 's/.*"vkey": *"\([^"]*\)".*/\1/p' /out/sp1/vkey.json) && echo "$node_vkey" > /out/sp1/vkey.txt \
- && { grep -q "\"vkey\": \"$node_vkey\"" "/src/deployments/$GUEST_DEPLOYMENT" \
-      || { echo "guest verifying key $node_vkey is not the one $GUEST_DEPLOYMENT pins"; exit 1; }; } \
+RUN /out/bin/bridge-return-host sp1-vkey /out/sp1/bridge-return-sp1-guest > /out/sp1/vkey.json \
+ && cat /out/sp1/vkey.json \
+ && node_vkey=$(sed -n 's/.*"vkey": *"\([^"]*\)".*/\1/p' /out/sp1/vkey.json) && test -n "$node_vkey" && echo "$node_vkey" > /out/sp1/vkey.txt \
+ && cmp /out/sp1/vkey.txt /src/prover/guest-elf/bridge-return-sp1-guest.vkey \
+ && if [ -n "$GUEST_DEPLOYMENT" ]; then \
+      grep -q "\"vkey\": \"$node_vkey\"" "/src/deployments/$GUEST_DEPLOYMENT" \
+        || { echo "guest verifying key $node_vkey is not the one $GUEST_DEPLOYMENT pins"; exit 1; }; \
+    fi \
  && /out/bin/bridge-return-host check-vectors /src/protocol/vectors
 
 # ---- vault artifact for the relayer ---------------------------------------

@@ -15,7 +15,7 @@
 
 use bridge_return_core::{
     burn_transition_id, config_hash, domain_tag, lock_ref_root, nullifier, return_root,
-    sum_amounts, BridgeConfig, PublicValues, ReturnLeaf, SourceLockRef, U256,
+    group_lock_refs, sum_amounts, BridgeConfig, PublicValues, ReturnLeaf, SourceLockRef, U256,
 };
 use bridge_return_guest::{
     decode_bridge_back_reason, execute_public_output, execute_wire, wire, BridgeBurnWitness,
@@ -25,7 +25,7 @@ use unicity_token::api::StateId;
 use bridge_return_sdk_ext::accumulator::{ordered_insert_witnesses, NullifierTree};
 use bridge_return_sdk_ext::bridge::{
     bridge_lock_obligations_for_token_certified, decode_bridged_payment_data,
-    BridgeConfig as SdkBridgeConfig,
+    BridgeConfig as SdkBridgeConfig, BridgeLockObligation,
 };
 use bridge_return_sdk_ext::trust::canonical_hash;
 use unicity_token::api::bft::RootTrustBase;
@@ -44,7 +44,7 @@ pub struct CertifiedBurnInput {
 /// Full cryptographic verification of a live, aggregator-**certified** burned
 /// token — each transition carries its own `UnicityCertificate`, as served by a
 /// real aggregator — returning the source bridge-lock obligations as
-/// [`SourceLockRef`]s. This verifies the trust-base quorum + chain linkage +
+/// [`BridgeLockObligation`]s. This verifies the trust-base quorum + chain linkage +
 /// owner authorization (not just the structural byte derivations), so it is the
 /// S1 entry point for real testnet tokens.
 ///
@@ -56,7 +56,7 @@ pub fn verify_certified_burn(
     trust_base: &RootTrustBase,
     config: &BridgeConfig,
     lock_justification_tag: u64,
-) -> Result<Vec<SourceLockRef>> {
+) -> Result<Vec<BridgeLockObligation>> {
     let sdk_config = SdkBridgeConfig {
         source_chain_id: config.source_chain_id,
         vault: config.vault,
@@ -64,21 +64,14 @@ pub fn verify_certified_burn(
         token_type: config.token_type,
         coin_id: config.coin_id,
     };
-    let obligations = bridge_lock_obligations_for_token_certified(
+    bridge_lock_obligations_for_token_certified(
         token,
         trust_base,
         lock_justification_tag,
         &sdk_config,
         decode_bridged_payment_data,
     )
-    .map_err(|err| HostError::Check(format!("certified burn verification failed: {err:?}")))?;
-    Ok(obligations
-        .into_iter()
-        .map(|o| SourceLockRef {
-            nonce: o.nonce,
-            digest: o.digest,
-        })
-        .collect())
+    .map_err(|err| HostError::Check(format!("certified burn verification failed: {err:?}")))
 }
 
 /// The assembled witness for one return batch — everything the SP1 guest needs
@@ -210,14 +203,23 @@ pub fn build_certified_guest_input_batch(
                 "certified guest input batch mixes trust bases".to_string(),
             ));
         }
-        sorted_lock_refs.extend(verify_certified_burn(
+        let obligations = verify_certified_burn(
             &burn.token,
             &burn.trust_base,
             &config,
             burn.lock_justification_tag,
-        )?);
+        )?;
+        let [obligation] = obligations.as_slice() else {
+            return Err(HostError::Check("a burn must draw on exactly one lock".to_string()));
+        };
+        sorted_lock_refs.push(SourceLockRef {
+            nonce: obligation.nonce,
+            digest: obligation.digest,
+            gross_amount: burn.leaf.amount,
+        });
     }
-    sorted_lock_refs.sort_by_key(|r| r.nonce);
+    let sorted_lock_refs = group_lock_refs(sorted_lock_refs)
+        .map_err(|e| HostError::Check(format!("grouping lock obligations: {e:?}")))?;
 
     let tree = NullifierTree::new();
     let leaves = burns.iter().map(|burn| burn.leaf).collect::<Vec<_>>();
