@@ -201,6 +201,63 @@ impl ReturnStore {
         Self::new(Ledger::default(), Journal::Memory, retry)
     }
 
+    /// Admit only fresh or already marked state for this protocol and vault.
+    pub fn open_for_deployment(
+        dir: &Path,
+        config_hash: [u8; 32],
+        retry: RetryPolicy,
+        now_ms: u128,
+    ) -> io::Result<Self> {
+        use std::{fs, io::Write};
+
+        const STAGING_PREFIX: &str = ".bridge-state-version.pending-";
+        const STAGING_SUFFIX_LEN: usize = 6;
+        fs::create_dir_all(dir)?;
+        let marker = dir.join("bridge-state-version");
+        let expected = format!(
+            "{} {}\n",
+            bridge_return_core::BRIDGE_PROTO_VERSION,
+            hex32(&config_hash)
+        );
+        match fs::read_to_string(&marker) {
+            Ok(actual) if actual == expected => {}
+            Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "bridge state version or deployment mismatch; select a fresh BRIDGE_RETURN_STATE_DIR")),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                let mut interrupted = Vec::new();
+                for entry in fs::read_dir(dir)? {
+                    let entry = entry?;
+                    let recognized = entry.file_name().to_str()
+                        .and_then(|name| name.strip_prefix(STAGING_PREFIX))
+                        .is_some_and(|suffix| {
+                            suffix.len() == STAGING_SUFFIX_LEN
+                                && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                        });
+                    if !recognized || !entry.file_type()?.is_file() {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "nonempty state directory has no bridge state marker; select a fresh BRIDGE_RETURN_STATE_DIR"));
+                    }
+                    interrupted.push(entry.path());
+                }
+                let mut temp = tempfile::Builder::new()
+                    .prefix(STAGING_PREFIX)
+                    .rand_bytes(STAGING_SUFFIX_LEN)
+                    .tempfile_in(dir)?;
+                temp.write_all(expected.as_bytes())?;
+                temp.as_file().sync_all()?;
+                temp.persist_noclobber(marker).map_err(|err| err.error)?;
+                fs::File::open(dir)?.sync_all()?;
+                for path in interrupted {
+                    if let Err(err) = fs::remove_file(&path) {
+                        if err.kind() != io::ErrorKind::NotFound {
+                            tracing::warn!(?path, %err, "could not remove interrupted state marker staging file");
+                        }
+                    }
+                }
+            }
+            Err(err) => return Err(err),
+        }
+        Self::open(dir, retry, now_ms)
+    }
+
     pub fn open(dir: &Path, retry: RetryPolicy, now_ms: u128) -> io::Result<Self> {
         let (mut journal, events) = Journal::open(dir)?;
         let mut ledger = Ledger::default();

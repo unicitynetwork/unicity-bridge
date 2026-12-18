@@ -17,6 +17,7 @@ const crypto = require("crypto");
 const TronWebLib = require("tronweb");
 const TronWeb = TronWebLib.TronWeb || TronWebLib.default || TronWebLib;
 const ethers = require("ethers");
+const { requireGroupedVkey, groupedConfigHash, verifyVaultPins } = require("./deploy-pins");
 
 // Canonical bridge config derivations (must match Rust bridge-return-core and the
 // TS plugin): token_type / coin_id are SHA-256 over a domain-tagged string of the
@@ -36,50 +37,6 @@ const LOCK_DOMAIN = "0x158b847f78b3910a5f5f42820de61abba1bf5ae1fbb29dabfba09118f
 const NULLIFIER_DOMAIN = "0xd4530e4ea58fc8e38f84506e62b421476c3eeec70f4cbebefc32688a510e2d5d";
 const REASON_TAG = 39048;
 const VKEY_PLACEHOLDER = "0x" + "00".repeat(32); // M2 mock: vkey unused by the mock verifier
-const GROUPED_VKEY_PATH = path.join(__dirname, "../../../prover/guest-elf/bridge-return-sp1-guest.vkey");
-
-function requireGroupedVkey(vkey, usage) {
-  if (!vkey) throw new Error(usage);
-  const expected = fs.readFileSync(GROUPED_VKEY_PATH, "utf8").trim();
-  if (!ethers.isHexString(expected, 32) || expected === VKEY_PLACEHOLDER) {
-    throw new Error("invalid verifying key pin for the grouped guest ELF");
-  }
-  if (!ethers.isHexString(vkey, 32) || vkey.toLowerCase() !== expected.toLowerCase()) {
-    throw new Error("vkey must match the pinned grouped guest ELF");
-  }
-  return expected;
-}
-
-function groupedConfigHash(cfg, vaultAddress) {
-  const [chainId, , asset, tokenType, coinId, reasonTag, lockDomain, nullifierDomain] = cfg;
-  return ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(
-    ["string", "uint64", "address", "address", "bytes32", "bytes32", "uint64", "bytes32", "bytes32"],
-    ["unicity-bridge-return-config:v2", chainId, vaultAddress, asset, tokenType, coinId, reasonTag, lockDomain, nullifierDomain],
-  ));
-}
-
-async function verifyVaultPins(vault, expectedVkey, expectedConfigHash) {
-  let actual;
-  for (let attempt = 0; attempt < 12; attempt++) {
-    try {
-      actual = await Promise.all([vault.VKEY().call(), vault.CONFIG_HASH().call()]);
-      break;
-    } catch (error) {
-      if (attempt === 11) throw new Error("could not read deployed VKEY and CONFIG_HASH", { cause: error });
-      await new Promise((resolve) => setTimeout(resolve, 3000));
-    }
-  }
-  const [vkey, configHash] = actual;
-  for (const [field, observed, expected] of [
-    ["VKEY", vkey, expectedVkey],
-    ["CONFIG_HASH", configHash, expectedConfigHash],
-  ]) {
-    const normalized = typeof observed === "string" ? `0x${observed.replace(/^0x/i, "").toLowerCase()}` : "";
-    if (normalized !== expected.toLowerCase()) {
-      throw new Error(`deployed ${field} mismatch: expected ${expected}, got ${observed}`);
-    }
-  }
-}
 
 function loadEnv() {
   const envPath = path.join(__dirname, "..", "..", "..", ".env");
@@ -138,16 +95,16 @@ async function deployVault(tronWeb, env, addr, verifierBase58, { assetBase58 = e
   const pullPayments = env.TRON_PULL_PAYMENTS === "1";
   const assetEvmHex = tronWeb.address.toHex(assetBase58).slice(2).toLowerCase(); // drop 41 prefix
   const ownerHex = tronWeb.address.toHex(addr);
-  const cfg = [
-    chainId, // sourceChainId
-    toEvm(tronWeb, addr), // vault: IGNORED (stamped to address(this)); any valid addr
-    toEvm(tronWeb, assetBase58), // asset
-    deriveTokenType(String(chainId), assetEvmHex), // tokenType
-    deriveCoinId(String(chainId), assetEvmHex), // coinId
-    REASON_TAG,
-    LOCK_DOMAIN,
-    NULLIFIER_DOMAIN,
-  ];
+  const cfg = {
+    sourceChainId: chainId,
+    vault: toEvm(tronWeb, addr), // IGNORED (stamped to address(this))
+    asset: toEvm(tronWeb, assetBase58),
+    tokenType: deriveTokenType(String(chainId), assetEvmHex),
+    coinId: deriveCoinId(String(chainId), assetEvmHex),
+    reasonTag: REASON_TAG,
+    lockDomain: LOCK_DOMAIN,
+    nullifierDomain: NULLIFIER_DOMAIN,
+  };
   const vaultArt = artifact("UnicityBridgeVault", "UnicityBridgeVault.sol/UnicityBridgeVault.json");
   console.log(
     `(cfg.vault stamped to address(this); asset ${assetBase58}, vkey ${vkey.slice(0, 12)}…, ` +
@@ -164,11 +121,15 @@ async function deployVault(tronWeb, env, addr, verifierBase58, { assetBase58 = e
   // Only print the configuration to use after both immutable pins match.
   const vaultContract = tronWeb.contract(vaultArt.abi, hexAddr);
   const configHash = groupedConfigHash(cfg, toEvm(tronWeb, hexAddr));
-  await verifyVaultPins(vaultContract, vkey, configHash);
+  await verifyVaultPins(
+    () => vaultContract.VKEY().call(),
+    () => vaultContract.CONFIG_HASH().call(),
+    vkey, configHash,
+  );
   console.log(`  verified VKEY:        ${vkey}`);
   console.log(`  verified CONFIG_HASH: ${configHash}`);
-  console.log(`  tokenType:   ${cfg[3]}`);
-  console.log(`  coinId:      ${cfg[4]}`);
+  console.log(`  tokenType:   ${cfg.tokenType}`);
+  console.log(`  coinId:      ${cfg.coinId}`);
   console.log("\nSet in .env:");
   console.log(`  TRON_VERIFIER=${verifierBase58}`);
   console.log(`  TRON_VAULT=${vaultBase58}`);
@@ -255,5 +216,3 @@ if (require.main === module) {
     process.exit(1);
   });
 }
-
-module.exports = { groupedConfigHash, verifyVaultPins };

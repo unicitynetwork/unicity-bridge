@@ -110,3 +110,53 @@ fn service_rejects_legacy_manifest_before_opening_either_journal() {
     assert!(!sandbox.selected.exists());
     assert_eq!(fs::read(&sandbox.legacy).unwrap(), LEGACY_JOURNAL);
 }
+
+#[test]
+fn store_refuses_unmarked_or_foreign_state_without_touching_its_journal() {
+    use bridge_return_service::store::ReturnStore;
+    let old = tempfile::tempdir().unwrap();
+    let legacy = old.path().join("journal.jsonl");
+    fs::write(&legacy, LEGACY_JOURNAL).unwrap();
+    let err = ReturnStore::open_for_deployment(old.path(), [1; 32], Default::default(), 0)
+        .err()
+        .unwrap();
+    assert!(err
+        .to_string()
+        .contains("nonempty state directory has no bridge state marker"));
+    assert_eq!(fs::read(&legacy).unwrap(), LEGACY_JOURNAL);
+    assert!(!old.path().join("bridge-state-version").exists());
+
+    let fresh = tempfile::tempdir().unwrap();
+    drop(ReturnStore::open_for_deployment(fresh.path(), [1; 32], Default::default(), 0).unwrap());
+    drop(ReturnStore::open_for_deployment(fresh.path(), [1; 32], Default::default(), 0).unwrap());
+    let journal = fresh.path().join("journal.jsonl");
+    let before = fs::read(&journal).unwrap();
+    let err = ReturnStore::open_for_deployment(fresh.path(), [2; 32], Default::default(), 0)
+        .err()
+        .unwrap();
+    assert!(err
+        .to_string()
+        .contains("bridge state version or deployment mismatch"));
+    assert_eq!(fs::read(&journal).unwrap(), before);
+}
+
+#[test]
+fn state_recovers_from_an_interrupted_first_marker_write() {
+    use bridge_return_service::store::ReturnStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let staged = dir.path().join(".bridge-state-version.pending-9Az21c");
+    fs::write(&staged, b"partial write").unwrap();
+
+    drop(ReturnStore::open_for_deployment(dir.path(), [2; 32], Default::default(), 0).unwrap());
+    assert!(!staged.exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("bridge-state-version")).unwrap(),
+        format!(
+            "{} 0x{}\n",
+            bridge_return_core::BRIDGE_PROTO_VERSION,
+            "02".repeat(32)
+        ),
+    );
+    assert!(ReturnStore::open_for_deployment(dir.path(), [2; 32], Default::default(), 0).is_ok());
+}

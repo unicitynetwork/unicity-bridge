@@ -8,7 +8,7 @@ set -eu
 : "${SP1_PROVER:=cpu}"
 : "${SP1_CIRCUIT_MODE:=release}"
 : "${BRIDGE_RETURN_PROOF_DIR:=/data/proofs}"
-: "${BRIDGE_RETURN_STATE_DIR:=/data/state}"
+: "${BRIDGE_RETURN_STATE_DIR:?set a state directory for this grouped-settlement deployment}"
 : "${BRIDGE_RETURN_IDLE_WAIT_SECS:=0}"
 : "${BRIDGE_RETURN_MAX_BATCH_SIZE:=8}"
 : "${BRIDGE_RETURN_MAX_BATCH_BYTES:=8388608}"

@@ -41,7 +41,7 @@ async fn main() {
     }
     let clock = Clock::default();
     let store = match &config.state_dir {
-        Some(dir) => ReturnStore::open(dir, config.retry, clock.now_ms()).unwrap_or_else(|err| {
+        Some(dir) => ReturnStore::open_for_deployment(dir, intake.config_hash(), config.retry, clock.now_ms()).unwrap_or_else(|err| {
             eprintln!("cannot open state directory {}: {err}", dir.display());
             std::process::exit(2);
         }),
