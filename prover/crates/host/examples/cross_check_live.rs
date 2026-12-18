@@ -15,7 +15,7 @@ use std::{env, fs, process};
 
 use bridge_return_core::{burn_transition_id, config_hash, nullifier, BridgeConfig};
 use bridge_return_sdk_ext::bridge::{
-    bridge_lock_obligation, BridgeConfig as SdkBridgeConfig, TRON_USDT_LOCK_JUSTIFICATION_TAG,
+    bridge_lock_obligation, BridgeConfig as SdkBridgeConfig, BRIDGE_LOCK_JUSTIFICATION_TAG,
 };
 use serde_json::Value;
 use unicity_token::api::bft::RootTrustBase;
@@ -104,7 +104,7 @@ fn main() {
         &token,
         &trust_base,
         &config,
-        TRON_USDT_LOCK_JUSTIFICATION_TAG,
+        BRIDGE_LOCK_JUSTIFICATION_TAG,
     ) {
         Ok(refs) => {
             let digest_ok = refs.len() == 1 && refs[0].digest == n32(&s(lock, "lockDigest"));
@@ -126,7 +126,7 @@ fn main() {
     // E3: structural backing obligation (lockDigest + nonce).
     let obligation = bridge_lock_obligation(
         token.genesis(),
-        TRON_USDT_LOCK_JUSTIFICATION_TAG,
+        BRIDGE_LOCK_JUSTIFICATION_TAG,
         &sdk_config,
         PaymentAssetCollection::from_cbor_bytes,
     )

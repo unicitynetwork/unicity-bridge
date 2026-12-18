@@ -1,5 +1,5 @@
 {
   "description": "config -> tokenType/coinId + configHash (00 §2); configHash = keccak256(abi.encode(...))",
-  "in": { "source_chain_id": 728126428, "chain_id_str": "728126428", "asset_evm_hex": "a614f803b6fd780986a42c78ec9c7f77e6ded13c", "vault": "0x00000000000000000000000000000000000000a1", "asset": "0xa614f803b6fd780986a42c78ec9c7f77e6ded13c", "reason_tag": 39048, "lock_domain": "0x158b847f78b3910a5f5f42820de61abba1bf5ae1fbb29dabfba09118f393f932", "nullifier_domain": "0xd4530e4ea58fc8e38f84506e62b421476c3eeec70f4cbebefc32688a510e2d5d" },
-  "out": { "token_type": "0xfd58cc8c3a8f61465cc6cef34bac939a8df0a2126884f017f0a1054c72a9161e", "coin_id": "0x16fb6597bb3233902232a7aa6ee54f41e45014ffc4927ee63e8710823638d20b", "config_hash": "0x19b2f2028bb60e88e7b63fd0d7ba2d05dcbbe21be9a7c2dce52f167a29955005" }
+  "in": { "source_chain_id": 11155111, "chain_family": "eip155", "chain_id_str": "11155111", "asset_evm_hex": "1c7d4b196cb0c7b01d743fbc6116a902379c7238", "vault": "0x00000000000000000000000000000000000000a1", "asset": "0x1c7d4b196cb0c7b01d743fbc6116a902379c7238", "reason_tag": 39048, "lock_domain": "0x158b847f78b3910a5f5f42820de61abba1bf5ae1fbb29dabfba09118f393f932", "nullifier_domain": "0xd4530e4ea58fc8e38f84506e62b421476c3eeec70f4cbebefc32688a510e2d5d" },
+  "out": { "token_type": "0x2ccbf3157add2b9a2dcc10e772abf5cf328e2723f9f290a9d2b6c4a42a132d6c", "coin_id": "0xeae954053183b9d1836d6b5c892867014bcc1571fcc6813f5b56b16a78d0497f", "config_hash": "0x3b01cc3af2610245a30bf4e3166d97fa82f1a550fd59e7537170006dd1c4d5a6" }
 }

@@ -1,10 +1,8 @@
 //! Reference generator for the Unicity bridge cross-stack conformance vectors.
-//! `BRIDGE_PROTO_VERSION = 4`. See ../../interop.md.
+//! `BRIDGE_PROTO_VERSION = 5`. See ../../interop.md.
 //!
-//! Implemented (unambiguous hash / ABI / CBOR derivations): `config`, `lock`,
-//! `reason`, `nullifier`, `public`. Stubbed (need the SDK SMT / token relation):
-//! `accumulator`, `token` — those directories carry a README explaining the
-//! dependency and are filled in at M2 once the Rust SDK extensions (E1–E3) land.
+//! The standalone generator covers hash, ABI, CBOR and accumulator derivations.
+//! The prover host generates the token fixtures, which require the SDK.
 //!
 //! Run: `cargo run` (in this directory). Writes one coherent example per group
 //! into ../<group>/*.json, all threaded through a single example deployment.
@@ -35,14 +33,14 @@ fn main() {
     );
 
     // ---- one example deployment, threaded through every group ----------------
-    let chain_id_str = "728126428"; // Tron mainnet (0x2b6653dc)
-    let asset_evm_hex = "a614f803b6fd780986a42c78ec9c7f77e6ded13c"; // USDT-TRON (EVM form)
+    let chain_id_str = "11155111"; // Ethereum Sepolia
+    let asset_evm_hex = "1c7d4b196cb0c7b01d743fbc6116a902379c7238"; // Sepolia USDC
     let cfg = Config {
-        source_chain_id: 728126428,
+        source_chain_id: 11155111,
         vault: h20("00000000000000000000000000000000000000a1"),
         asset: h20(asset_evm_hex),
-        token_type: derive::token_type("tron", chain_id_str, asset_evm_hex),
-        coin_id: derive::coin_id("tron", chain_id_str, asset_evm_hex),
+        token_type: derive::token_type("eip155", chain_id_str, asset_evm_hex),
+        coin_id: derive::coin_id("eip155", chain_id_str, asset_evm_hex),
         reason_tag: 39048,
         lock_domain: hash::sha256(b"UNICITY_BR_LOCK"),
         nullifier_domain: hash::sha256(b"UNICITY_BR_NUL"),
@@ -54,6 +52,7 @@ fn main() {
         .str("description", "config -> tokenType/coinId + configHash (00 §2); configHash = keccak256(abi.encode(...))")
         .obj("in", Obj::new()
             .num("source_chain_id", cfg.source_chain_id)
+            .str("chain_family", "eip155")
             .str("chain_id_str", chain_id_str)
             .str("asset_evm_hex", asset_evm_hex)
             .hex("vault", &cfg.vault)
@@ -273,30 +272,44 @@ fn main() {
         roots.push(new_root);
         witnesses.push(witness_json(n, &against_root, &new_root, &witness));
     }
-    let nullifiers_arr = format!(
-        "[{}]",
-        nullifiers
-            .iter()
-            .map(|n| format!("\"0x{}\"", hex(n)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let roots_arr = format!(
-        "[{}]",
-        roots
-            .iter()
-            .map(|r| format!("\"0x{}\"", hex(r)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
     write(&base, "accumulator", "accumulator-00.json", Obj::new()
-        .str("description", "Ordered nullifier accumulator inserts (00 §6); each witness is valid against the intermediate root after prior inserts")
+        .str("description", "Radix nullifier roots with terminal-leaf absence certificates for each prior root")
         .obj("in", Obj::new()
             .hex("empty_root", &accumulator::EMPTY_TREE_ROOT)
-            .raw("nullifiers", nullifiers_arr))
+            .raw("nullifiers", hash_array(&nullifiers)))
         .obj("out", Obj::new()
-            .raw("roots", roots_arr)
+            .raw("roots", hash_array(&roots))
             .raw("witnesses", format!("[{}]", witnesses.join(", "))))
+        .render());
+
+    // The host's deterministic certified burn fixture supplies these keys.
+    // Feed the reference in submission order, which differs from radix order.
+    let added = [
+        "d6d9c30b0b52601027b28b69f9d31bbca364dfce993981e00a823758cd8258e0",
+        "8d7bc69075da0c002cebad8ff4ce86d15da353fe71f9a43767112ee18bc963fa",
+        "6331d48307a4e07fb9fe06d15b714bd707bb2baf8d4621084ff9112ce1737913",
+    ].map(|key| unhex(key).try_into().unwrap());
+    let [a, b, c] = added;
+    let flip = |mut key: [u8; 32], bit: usize| {
+        key[bit / 8] ^= 128 >> (bit % 8);
+        key
+    };
+    let old_branch = flip(b, 24);
+    let prior = [
+        flip(a, 255), // Leaves a preserved leaf to open at a new junction.
+        old_branch, flip(old_branch, 255), // Opens a preserved junction.
+        flip(c, 255), flip(c, 20), // Leaves an opaque child at an existing junction.
+    ];
+    let (old_root, new_root, proof) = accumulator::continuation_vector(&prior, &added);
+    write(&base, "accumulator", "accumulator-01.json", Obj::new()
+        .str("description", "Canonical continuation for three certified burns in descending submission order")
+        .obj("in", Obj::new()
+            .raw("prior_nullifiers", hash_array(&prior))
+            .raw("nullifiers", hash_array(&added)))
+        .obj("out", Obj::new()
+            .hex("spent_root_old", &old_root)
+            .hex("spent_root_new", &new_root)
+            .hex("proof", &proof))
         .render());
 
     let value_amount: u64 = 1_000_000;
@@ -332,7 +345,7 @@ fn main() {
         .raw("invalid", format!("[{}]", invalid_arr.join(", ")))
         .render());
 
-    println!("done — implemented groups written; token/ is still a stub (see its README).");
+    println!("done — token vectors are regenerated separately with bridge-return-host.");
 }
 
 // ---- helpers ---------------------------------------------------------------
@@ -357,6 +370,11 @@ fn unhex(s: &str) -> Vec<u8> {
         .collect()
 }
 
+fn hash_array(hashes: &[[u8; 32]]) -> String {
+    let elements: Vec<_> = hashes.iter().map(|hash| format!("\"0x{}\"", hex(hash))).collect();
+    format!("[{}]", elements.join(", "))
+}
+
 fn write(base: &Path, group: &str, file: &str, content: String) {
     let dir = base.join(group);
     fs::create_dir_all(&dir).expect("create group dir");
@@ -368,31 +386,12 @@ fn witness_json(
     nullifier: &[u8; 32],
     against_root: &[u8; 32],
     new_root: &[u8; 32],
-    witness: &accumulator::Witness,
+    witness: &[u8],
 ) -> String {
-    let terminal = match witness.terminal {
-        accumulator::Terminal::Empty => Obj::new().str("kind", "empty").render_inline(),
-        accumulator::Terminal::Occupied(key) => Obj::new()
-            .str("kind", "occupied")
-            .hex("key", &key)
-            .render_inline(),
-    };
-    let steps = witness
-        .steps
-        .iter()
-        .map(|s| {
-            Obj::new()
-                .num("depth", s.depth as u64)
-                .hex("sibling_hash", &s.sibling_hash)
-                .render_inline()
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
     Obj::new()
         .hex("nullifier", nullifier)
         .hex("against_root", against_root)
         .hex("new_root", new_root)
-        .raw("terminal", terminal)
-        .raw("steps", format!("[{steps}]"))
+        .hex("proof", witness)
         .render_inline()
 }

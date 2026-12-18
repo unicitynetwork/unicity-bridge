@@ -2,12 +2,10 @@
 
 Verifies bridged tokens against the lock that backs them on their source chain,
 and drives bridge-in and bridge-out for a wallet. It implements the contracts in
-`@unicitylabs/bridge-core` for two chain families, Tron and Ethereum-family
-(`eip155`) chains, and is not tied to any one asset: a plugin instance is one
-`(chain, vault, asset)` triple, and the bridged token type and coin id derive
-from that triple. The live deployment is USDC on Ethereum Sepolia; a USDT on
-Tron Nile deployment exists but is disabled, since Tron cannot settle a return
-(see `docs/OPERATIONS.md`).
+`@unicitylabs/bridge-core` for Ethereum-family (`eip155`) chains. Each plugin
+instance identifies a chain, vault and asset. The token type and coin id derive
+from the chain and asset. The checked-in Sepolia manifest describes an earlier
+USDC deployment. Follow the protocol 5 deployment checks for live operation.
 
 Design docs:
 - [`../../docs/spec/MINT_REASON.md`](../../docs/spec/MINT_REASON.md), the mint reason format and the verification rule
@@ -96,8 +94,8 @@ The token's declared value is read with `decodeBridgePaymentData`, the wallet's
 value format.
 
 RPC clients for both families are exported from the package root
-(`EvmJsonRpcClient`, `TronHttpRpcClient`); the browser signers (`InjectedEvmSigner`
-over any EIP-1193 provider, `TronLinkSigner`), the adapter signers and the explorer
+(`EvmJsonRpcClient`); the browser signers (`InjectedEvmSigner`
+over any EIP-1193 provider), the adapter signers and the explorer
 presentation live under `@unicitylabs/bridge-plugin/wallet`. `evmWallets()` lists the
 Ethereum wallets on the page: those announcing themselves through EIP-6963, by name and
 icon, or the legacy `window.ethereum` as "Browser wallet" when nothing announced itself: a
@@ -122,16 +120,16 @@ so a deposit above it is refused before anything is signed.
 
 ## CLI
 
-The CLI exercises the Tron verifier only.
+The CLI exercises the EVM verifier.
 
 ```bash
-npm run cli demo          # offline security demo (mock Tron RPC)
+npm run cli demo          # offline security demo (mock EVM RPC)
 # or after build:
 node lib/cli/main.js demo
 
-# verify a serialized CertifiedMintTransaction against a live Tron node:
+# verify a serialized CertifiedMintTransaction against a live EVM node:
 node lib/cli/main.js verify --token <hex> --lock <addr> --rpc <url> \
-  [--asset <addr>] [--chain mainnet|nile] [--api-key <key>] [--confirmations N]
+  --asset <addr> --chain <id> [--confirmations N]
 ```
 
 The `demo` exits non-zero if the valid token is rejected or any attack is

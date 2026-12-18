@@ -63,11 +63,11 @@ RUN /out/bin/bridge-return-host sp1-vkey /out/sp1/bridge-return-sp1-guest > /out
 
 # ---- vault artifact for the relayer ---------------------------------------
 FROM node:22-bookworm AS contracts
-WORKDIR /src/contracts/tron
-COPY contracts/tron/package.json contracts/tron/package-lock.json ./
+WORKDIR /src/contracts/evm
+COPY contracts/evm/package.json contracts/evm/package-lock.json ./
 RUN npm ci
-COPY contracts/tron/hardhat.config.js ./
-COPY contracts/tron/contracts/ ./contracts/
+COPY contracts/evm/hardhat.config.js ./
+COPY contracts/evm/contracts/ ./contracts/
 RUN npx hardhat compile
 RUN npm prune --omit=dev
 
@@ -77,17 +77,18 @@ COPY --from=host /out/sp1/ /
 
 # ---- runtime ---------------------------------------------------------------
 FROM node:22-bookworm-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 tini \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=host /out/bin/ /app/bin/
 COPY --from=host /out/sp1/ /app/sp1/
-COPY --from=contracts /src/contracts/tron/node_modules/ /app/contracts/tron/node_modules/
-COPY --from=contracts /src/contracts/tron/artifacts/contracts/UnicityBridgeVault.sol/ /app/contracts/tron/artifacts/contracts/UnicityBridgeVault.sol/
-COPY contracts/tron/scripts/ /app/contracts/tron/scripts/
+COPY --from=contracts /src/contracts/evm/node_modules/ /app/contracts/evm/node_modules/
+COPY --from=contracts /src/contracts/evm/artifacts/contracts/UnicityBridgeVault.sol/ /app/contracts/evm/artifacts/contracts/UnicityBridgeVault.sol/
+COPY contracts/evm/scripts/ /app/contracts/evm/scripts/
 COPY deployments/ /app/deployments/
 COPY bft-trustbase.testnet2.json /app/
 COPY prover/docker/entrypoint.sh /app/entrypoint.sh
 VOLUME ["/root/.sp1", "/data"]
 EXPOSE 8787
-ENTRYPOINT ["/app/entrypoint.sh"]
+# Reap descendants orphaned when a watcher command times out, and forward stop signals.
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint.sh"]

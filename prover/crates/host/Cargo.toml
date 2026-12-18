@@ -9,6 +9,7 @@ publish.workspace = true
 [features]
 default = []
 sp1 = ["dep:sp1-sdk"]
+rsmt-bench = ["bridge-return-sdk-ext/rsmt-bench"]
 # `http` pulls the SDK's blocking aggregator HTTP client (TLS stack) for the live
 # S1 witness fetch; off by default so the normal build/test stays lean.
 http = ["unicity-token/http"]
@@ -32,3 +33,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # `std` adds host-only JSON trust-base parsing (RootTrustBase::from_json) for S1.
 # The zkVM guest is built by a separate `cargo prove` invocation and stays no_std.
 unicity-token = { git = "https://github.com/unicitynetwork/state-transition-sdk-rust.git", tag = "v3.0.1", default-features = false, features = ["std", "alloc", "client"] }
+
+[[example]]
+name = "rsmt_bench"
+required-features = ["rsmt-bench"]

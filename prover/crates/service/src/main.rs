@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use bridge_return_service::{
     clock::Clock,
-    config::ServiceConfig,
+    config::{ProveMode, ServiceConfig},
     domain::policy::BatchPolicy,
     load_intake, load_submitter,
     orchestrator::Orchestrator,
@@ -34,11 +34,37 @@ async fn main() {
     tracing::info!("envelope intake enabled (deployment config + trust base loaded)");
     // Checked before the journal is opened, so a deployment that cannot run them touches
     // nothing.
-    let chain_events = ChainEvents::from_env().with_timeout(config.command_timeout);
+    let mut chain_events = ChainEvents::from_env()
+        .with_timeout(config.command_timeout)
+        .with_deployment_config(intake.config_hash());
+    if config.prove_mode == ProveMode::Sp1Groth16 && !chain_events.is_live() {
+        eprintln!("refusing to start: BRIDGE_RETURN_EVENTS_CMD must read the vault root and settlement logs");
+        std::process::exit(2);
+    }
     if let Err(err) = chain_events.check_commands().await {
         eprintln!("refusing to start: {err}");
         std::process::exit(2);
     }
+    let prover = Prover::new(config.clone());
+    match prover.check_guest().await {
+        Ok(GuestCheck::NotProving) => {}
+        Ok(GuestCheck::Admitted { vkey } | GuestCheck::Unpinned { vkey }) => {
+            chain_events = chain_events.with_program_vkey(&vkey).unwrap_or_else(|err| {
+                eprintln!("refusing to start: {err}");
+                std::process::exit(2);
+            });
+            if let Err(err) = chain_events.check_vault().await {
+                eprintln!("refusing to start: vault identity check failed: {err}");
+                std::process::exit(2);
+            }
+            tracing::info!(%vkey, "the guest ELF matches the live vault's program key");
+        }
+        Err(err) => {
+            eprintln!("refusing to start: {err}");
+            std::process::exit(2);
+        }
+    }
+    let proving = prover.clone();
     let clock = Clock::default();
     let store = match &config.state_dir {
         Some(dir) => ReturnStore::open_for_deployment(
@@ -84,22 +110,6 @@ async fn main() {
         fee = %config.fee,
         "service configuration",
     );
-    let prover = Prover::new(config.clone());
-    let proving = prover.clone();
-    match prover.check_guest().await {
-        Ok(GuestCheck::NotProving) => {}
-        Ok(GuestCheck::Admitted { vkey }) => {
-            tracing::info!(%vkey, "the guest ELF is the program the vault holds");
-        }
-        Ok(GuestCheck::Unpinned { vkey }) => tracing::warn!(
-            %vkey,
-            "no deployment record names the vault's verifying key — the guest ELF is unchecked",
-        ),
-        Err(err) => {
-            eprintln!("refusing to start: {err}");
-            std::process::exit(2);
-        }
-    }
     let mut signals = shutdown::stop_signals();
     let drain = Drain::default();
     let mut orchestrator = tokio::spawn(

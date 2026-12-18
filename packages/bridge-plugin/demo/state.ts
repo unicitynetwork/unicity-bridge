@@ -12,19 +12,13 @@ export const STATE_PATH = join(HERE, '.demo-state.json');
  * testnet data — addresses, tx hashes, and throwaway demo keys.
  */
 export interface DemoState {
-  // --- Tron (Nile) deployment ---
-  tron?: {
+  // --- EVM deployment ---
+  evm?: {
     chainId: number;
     rpcUrl: string;
-    deployerBase58: string;
-    deployerEvmHex: string;
-    /** MockTRC20 standing in for USDT. */
-    assetBase58: string;
+    depositor: string;
     assetEvmHex: string;
-    /** UnicityLock contract. */
-    lockBase58: string;
     lockEvmHex: string;
-    deployTxids: { asset: string; lock: string; mint: string };
   };
 
   // --- The bridge intent: which Unicity token this lock will fund ---
@@ -33,20 +27,20 @@ export interface DemoState {
     tokenIdHex: string;
     /** TokenSalt bytes (hex) used to derive tokenId. */
     saltHex: string;
-    /** SHA256(recipient predicate CBOR), committed on Tron (hex). */
+    /** SHA256(recipient predicate CBOR), committed on EVM (hex). */
     recipientCommitmentHex: string;
     /** Throwaway secp256k1 key of the bridge recipient on Unicity (hex). */
     recipientPrivKeyHex: string;
-    /** Locked USDT amount (6 decimals), as a decimal string. */
+    /** Locked USDC amount (6 decimals), as a decimal string. */
     amount: string;
   };
 
-  // --- The on-chain Tron lock that backs the mint ---
+  // --- The on-chain EVM lock that backs the mint ---
   lock?: {
     txid: string;
     blockNumber: number;
     logIndex: number;
-    nonce: number;
+    nonce: string;
   };
 
   // --- Unicity (testnet2) minted token ---

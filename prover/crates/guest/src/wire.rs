@@ -4,9 +4,7 @@ use alloc::vec::Vec;
 use bridge_return_core::{
     BridgeConfig, BridgeCoreError, PublicValues, Result, ReturnLeaf, SourceLockRef,
 };
-use bridge_return_sdk_ext::accumulator::{
-    NonMembershipTerminal, NonMembershipWitness, SmtProofStep,
-};
+use bridge_return_sdk_ext::rsmt::max_batch_proof_bytes;
 use unicity_token::api::bft::{RootTrustBase, RootTrustBaseNodeInfo, UnicityCertificate};
 use unicity_token::api::NetworkId;
 use unicity_token::cbor::Decoder;
@@ -16,7 +14,11 @@ use unicity_token::transaction::Token;
 use crate::{BridgeBurnWitness, BurnVerification, GuestInput, RelationWitness};
 
 // Each group uses a 32-byte nonce, digest and gross amount.
-const WIRE_VERSION: u32 = 4;
+const WIRE_VERSION: u32 = 5;
+const LEAF_BYTES: usize = 32 + 20 + 32 + 20 + 32 + 8;
+const GROUP_BYTES: usize = 96;
+const BURN_MIN_BYTES: usize = 4 + 8 + 2 + 8 + 8 + 4 + 8 + 1 + 8;
+const ROOT_NODE_MIN_BYTES: usize = 4 + 4 + 8;
 
 pub fn encode_guest_input(input: &GuestInput) -> Vec<u8> {
     let mut out = Vec::new();
@@ -33,10 +35,7 @@ pub fn encode_guest_input(input: &GuestInput) -> Vec<u8> {
         out.extend_from_slice(&lock_ref.digest);
         out.extend_from_slice(&lock_ref.gross_amount);
     }
-    put_len(&mut out, input.witness.accumulator_witnesses.len());
-    for witness in &input.witness.accumulator_witnesses {
-        put_accumulator_witness(&mut out, witness);
-    }
+    put_bytes(&mut out, &input.witness.accumulator_proof);
     put_len(&mut out, input.witness.bridge_burns.len());
     for burn in &input.witness.bridge_burns {
         put_bridge_burn(&mut out, burn);
@@ -45,29 +44,57 @@ pub fn encode_guest_input(input: &GuestInput) -> Vec<u8> {
 }
 
 pub fn decode_guest_input(bytes: &[u8]) -> Result<GuestInput> {
+    let (mut input, proof) = decode_borrowed(bytes)?;
+    input.witness.accumulator_proof = proof.to_vec();
+    Ok(input)
+}
+
+pub(crate) fn decode_borrowed(bytes: &[u8]) -> Result<(GuestInput, &[u8])> {
     let mut cursor = Cursor::new(bytes);
     if cursor.u32()? != WIRE_VERSION {
         return Err(BridgeCoreError::WireDecodeFailed);
     }
     let config = cursor.config()?;
     let public_values = cursor.public_values()?;
-    let return_leaves = cursor.vec(Cursor::return_leaf)?;
-    let sorted_lock_refs = cursor.vec(Cursor::lock_ref)?;
-    let accumulator_witnesses = cursor.vec(Cursor::accumulator_witness)?;
-    let bridge_burns = cursor.vec(Cursor::bridge_burn)?;
+    let batch = count(public_values.batch_size)?;
+    if batch == 0 || count(cursor.u32()?)? != batch {
+        return Err(BridgeCoreError::WireDecodeFailed);
+    }
+    let return_leaves = cursor.vec(batch, LEAF_BYTES, Cursor::return_leaf)?;
+    let groups = count(cursor.u32()?)?;
+    if !(1..=batch).contains(&groups) {
+        return Err(BridgeCoreError::WireDecodeFailed);
+    }
+    let sorted_lock_refs = cursor.vec(groups, GROUP_BYTES, Cursor::lock_ref)?;
+    let proof_len = count(cursor.u32()?)?;
+    if proof_len > max_batch_proof_bytes(batch).ok_or(BridgeCoreError::WireDecodeFailed)? {
+        return Err(BridgeCoreError::WireDecodeFailed);
+    }
+    let proof = cursor.take(proof_len)?;
+    if count(cursor.u32()?)? != batch {
+        return Err(BridgeCoreError::WireDecodeFailed);
+    }
+    let bridge_burns = cursor.vec(batch, BURN_MIN_BYTES, Cursor::bridge_burn)?;
     if !cursor.is_empty() {
         return Err(BridgeCoreError::WireDecodeFailed);
     }
-    Ok(GuestInput {
-        config,
-        public_values,
-        return_leaves,
-        sorted_lock_refs,
-        witness: RelationWitness {
-            accumulator_witnesses,
-            bridge_burns,
+    Ok((
+        GuestInput {
+            config,
+            public_values,
+            return_leaves,
+            sorted_lock_refs,
+            witness: RelationWitness {
+                accumulator_proof: Vec::new(),
+                bridge_burns,
+            },
         },
-    })
+        proof,
+    ))
+}
+
+fn count(value: u32) -> Result<usize> {
+    usize::try_from(value).map_err(|_| BridgeCoreError::WireDecodeFailed)
 }
 
 fn put_config(out: &mut Vec<u8>, config: &BridgeConfig) {
@@ -100,21 +127,6 @@ fn put_return_leaf(out: &mut Vec<u8>, leaf: &ReturnLeaf) {
     out.extend_from_slice(&leaf.fee_recipient);
     out.extend_from_slice(&leaf.fee_amount);
     put_u64(out, leaf.deadline);
-}
-
-fn put_accumulator_witness(out: &mut Vec<u8>, witness: &NonMembershipWitness) {
-    match witness.terminal() {
-        NonMembershipTerminal::Empty => out.push(0),
-        NonMembershipTerminal::Occupied { key } => {
-            out.push(1);
-            out.extend_from_slice(key);
-        }
-    }
-    put_len(out, witness.steps().len());
-    for step in witness.steps() {
-        out.push(step.depth());
-        out.extend_from_slice(step.sibling_hash());
-    }
 }
 
 fn put_bridge_burn(out: &mut Vec<u8>, burn: &BridgeBurnWitness) {
@@ -213,9 +225,19 @@ impl<'a> Cursor<'a> {
         self.take(len)
     }
 
-    fn vec<T>(&mut self, mut f: impl FnMut(&mut Self) -> Result<T>) -> Result<Vec<T>> {
-        let len = usize::try_from(self.u32()?).map_err(|_| BridgeCoreError::WireDecodeFailed)?;
-        let mut values = Vec::with_capacity(len);
+    fn vec<T>(
+        &mut self,
+        len: usize,
+        min_item_bytes: usize,
+        mut f: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        if len > self.bytes.len() / min_item_bytes {
+            return Err(BridgeCoreError::WireDecodeFailed);
+        }
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(len)
+            .map_err(|_| BridgeCoreError::WireDecodeFailed)?;
         for _ in 0..len {
             values.push(f(self)?);
         }
@@ -268,20 +290,6 @@ impl<'a> Cursor<'a> {
         })
     }
 
-    fn accumulator_witness(&mut self) -> Result<NonMembershipWitness> {
-        let terminal = match self.take(1)?[0] {
-            0 => NonMembershipTerminal::Empty,
-            1 => NonMembershipTerminal::Occupied { key: self.array()? },
-            _ => return Err(BridgeCoreError::WireDecodeFailed),
-        };
-        let steps = self.vec(|cursor| {
-            let depth = cursor.take(1)?[0];
-            let sibling_hash = cursor.array()?;
-            Ok(SmtProofStep::new(depth, sibling_hash))
-        })?;
-        Ok(NonMembershipWitness::new(terminal, steps))
-    }
-
     fn bridge_burn(&mut self) -> Result<BridgeBurnWitness> {
         let token =
             Token::from_cbor(self.bytes()?).map_err(|_| BridgeCoreError::WireDecodeFailed)?;
@@ -314,7 +322,8 @@ impl<'a> Cursor<'a> {
             NetworkId::new(self.u16()?).map_err(|_| BridgeCoreError::WireDecodeFailed)?;
         let epoch = self.u64()?;
         let epoch_start_round = self.u64()?;
-        let root_nodes = self.vec(|cursor| {
+        let nodes = count(self.u32()?)?;
+        let root_nodes = self.vec(nodes, ROOT_NODE_MIN_BYTES, |cursor| {
             let node_id = String::from_utf8(cursor.bytes()?.to_vec())
                 .map_err(|_| BridgeCoreError::WireDecodeFailed)?;
             let signing_key = PublicKey::from_bytes(cursor.bytes()?)

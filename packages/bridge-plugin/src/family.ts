@@ -4,7 +4,6 @@ import type { ConstantCaller, SourceChainRpc } from './source-chain.js';
 
 export interface RpcOptions {
   readonly rpcUrl?: string;
-  readonly apiKey?: string;
 }
 
 export interface ChainFamilyAdapter {

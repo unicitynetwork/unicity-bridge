@@ -4,7 +4,7 @@ End-to-end vectors: full burned-token CBOR blobs → the batch relation's public
 outputs (nullifier, lock ref, return leaf, value), exercising the whole circuit
 path (`00-interop-contract.md` §10, group `token`).
 
-These fixtures use `BRIDGE_PROTO_VERSION = 4`: state-transition SDK 3 wire
+These fixtures use `BRIDGE_PROTO_VERSION = 5`: state-transition SDK 3 wire
 formats (mint and transfer transactions v2 with a deadline slot, inclusion
 proofs carrying the round's reference time, the shard-aware inclusion
 certificate) and the wallet's value payload (`tag(39050) [1, assets, null]`,

@@ -5,16 +5,16 @@ import { MintJustificationVerifierService } from '@unicitylabs/state-transition-
 import { VerificationStatus } from '@unicitylabs/state-transition-sdk/lib/verification/VerificationStatus.js';
 
 import { BRIDGE_LOCK_JUSTIFICATION_TAG, BridgeMintJustificationVerifier } from '../src/index.js';
-import { bridgeTokenPlugin, loadBridges, mergeBridgeTokenPlugins, NILE_USDT_BRIDGE, SEPOLIA_USDC_BRIDGE } from '../src/wallet/index.js';
-import { buildScenario, MockTronRpc } from './helpers.js';
+import { bridgeTokenPlugin, loadBridges, mergeBridgeTokenPlugins, SEPOLIA_USDC_BRIDGE } from '../src/wallet/index.js';
+import { buildScenario, MockEvmRpc, TEST_EVM_BRIDGE } from './helpers.js';
 
 const noNestedTokens = (): void => {};
-const idle = () => ({ rpc: new MockTronRpc(null, 0n) });
+const idle = () => ({ rpc: new MockEvmRpc(null, 0n) });
 
 test('two bridges register once: the merged plugin carries one verifier for the shared tag', () => {
-  const [nile] = loadBridges(NILE_USDT_BRIDGE, idle());
+  const [other] = loadBridges(TEST_EVM_BRIDGE, idle());
   const [sepolia] = loadBridges(SEPOLIA_USDC_BRIDGE, idle());
-  const separate = [bridgeTokenPlugin(nile), bridgeTokenPlugin(sepolia)];
+  const separate = [bridgeTokenPlugin(other), bridgeTokenPlugin(sepolia)];
   assert.throws(() => {
     const service = new MintJustificationVerifierService();
     for (const p of separate) for (const v of p.mintJustificationVerifiers) service.register(v);

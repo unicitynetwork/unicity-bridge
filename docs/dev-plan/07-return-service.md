@@ -1,11 +1,6 @@
 # 07 — Return sequencing & proving service development plan
 
-**Stack:** Rust — one binary `bridge-return-service` in the `prover/` workspace,
-wrapping the host crate (`s1`/`s2`/`sp1`) plus an all-Rust Tron submitter. `axum`
-(HTTP), `tokio` (runtime + the proving queue), `reqwest`+`k256`+keccak (Tron),
-`sled`/JSON (optional cache). Design: [`integration.md`](./integration.md) Part B.
-Conforms to [`00-interop-contract.md`](./00-interop-contract.md) §1, §4–9 and
-reuses [`03-prover-service.md`](./03-prover-service.md).
+Tron support was removed; the last state is tag `pre-tron-removal`.
 
 **Owns:** the off-chain S1–S4 pipeline as one **self-hosted, trustless, disposable**
 process for a **high-RAM server (no Docker, no GPU, no proving network)**, with
@@ -21,36 +16,12 @@ the depth-256 SMT accumulator, the certified-mode guest relation, `relayer-lib.j
 
 ## New crate layout (`prover/crates/`)
 
-```
-service/                       # the bridge-return-service binary (new)
-  src/main.rs                  # config, axum router, spawn workers
-  src/api.rs                   # POST /returns, GET /returns/:id, /accumulator, /health, /batches/:id
-  src/orchestrator.rs          # single-flight loop: form → assemble → prove → settle, rebase, retry
-  src/domain/policy.rs         # which pending burns form the next batch (decision #5, revised)
-  src/domain/assembler.rs      # N stored single-burn inputs → one GuestInput on the live root
-  src/domain/ledger.rs         # returns, batches and the pending order as a fold over events
-  src/domain/{burn,batch,retry,event}.rs
-  src/journal.rs               # append-only json lines with snapshot compaction
-  src/ports.rs                 # ProofBackend, Settler, ChainLog traits; fakes live in tests/support
-  src/sequencer.rs             # scan → s2::rebuild (SYNCED gate) → s2::next_batch
-  src/prover.rs               # wraps sp1::real_groth16 + export (sequential)
-  src/store.rs                 # ledger handle (journal-backed) + the wallet-facing record types
-tron/                          # all-Rust Tron submitter (new; retires relayer.js)
-  src/client.rs                # TronGrid HTTP: trigger*contract, broadcast, events, receipts
-  src/tx.rs                    # build + k256-sign fulfillBatch; dry-run pre-simulation
-sdk-ext/  (extend)             # verification-result cache (seal-keyed + inclusion-path)
-host/     (extend)             # multi-burn certified GuestInput; best-effort anchor replace
-```
-
 ---
 
 ## Phases
 
 ### R0 — Service skeleton
 
-- `service` crate: config (gateway/TronGrid URLs, vault, `configHash`, trust-base
-  path, `idle_wait`, `max_batch_size`, gas key), `axum` router, `tokio` workers, an
-  in-memory `store` (status by `returnId`/`nullifier`).
 - `GET /health`, `GET /accumulator` (calls the scan+rebuild path), `POST /returns`
   (precheck-stub → enqueue), `GET /returns/:id`.
 - Wallet progress contract: `POST /returns` returns the polling identity and first
@@ -88,9 +59,6 @@ multi-burn certified `GuestInput` assembles + prechecks.
 
 ### R2 — Sequencer (S2) + the sequential queue (decision #5)
 
-- **Event watcher:** Rust TronGrid client (`tron/client.rs`) fetches
-  `BatchFulfilled`/`Released`, grouped into the `s2` `events.json` shape (port the
-  `relayer-lib.js` grouping; keep the JS as a test oracle).
 - `s2::rebuild` → **verify rebuilt root == on-chain `spentRoot`** (SYNCED gate;
   refuse to build on divergence). `s2::next_batch` → order-coupled witnesses +
   `spent_root_old/new`.
@@ -130,24 +98,11 @@ root and produces a prove-ready `GuestInput`; `/accumulator` reports SYNCED.
 **Exit:** a queued B=1 batch produces a real Groth16 bundle end-to-end inside the
 service (matches a hand-run `sp1-groth16` for the same wire).
 
-### R4 — All-Rust submitter (S4) + retire relayer.js
+### R4 — All-Rust submitter (S4) + retire relayer-eth.js
 
-- `tron/tx.rs`: build the `fulfillBatch` tx (lock-seed + leaves + lock-refs +
-  proof), **dry-run via `triggerconstantcontract`** (drop reverting recipients in
-  push mode; pull mode credits `owed[]`), **k256-sign**, broadcast, poll the
-  receipt + `Released` events. Status `submitted → settled`. The dry-run is
-  delivered ahead of the Rust submitter as `relayer.js simulate --stdin`, a
-  per-leaf `transfer` constant call behind the service's `Settler::simulate`
-  port (`BRIDGE_RETURN_SIMULATE_CMD`).
 - Rebase on `"stale root"` (re-scan → rebuild → re-prove).
-- Remove the Node `relayer.js` from the live path (keep `relayer-lib.js` only as a
+- Remove the Node `relayer-eth.js` from the live path (keep `relayer-lib.js` only as a
   grouping oracle in tests).
-
-**Tests:** dry-run drops a `MockBlocklistTRC20` recipient (push) and credits it
-(pull); tx build/sign round-trips; stale-root triggers a rebase.
-**Exit (live):** the full loop **scan → next_batch → sp1-groth16 → fulfillBatch**
-settles a burn on Nile **entirely from the Rust service** (replacing the
-relayer.js-driven live settle already demonstrated).
 
 ### R5 — Verification-result caching + best-effort inclusion replacement
 
@@ -174,30 +129,15 @@ quorum per distinct seal; in-circuit public values unchanged; saving reported.
 
 - **Disposable recovery:** restart → scan → rebuild → verify-vs-chain → resume; no
   backup needed. Document the runbook.
-- **Asset (decision #4):** integrate the **Nile test USDT (which has online faucet available)**. **First task:
-  probe its `transfer` return** — if it returns `false` (like the earlier
-  user-supplied "USDT"), the vault's safe-transfer reverts; either pick a
-  standard/true-or-void-returning token or add a vault transfer-compat shim
-  (coordinate with `01`). Freeze the chosen asset into `bridges.<network>.json` +
-  `bridge-vectors/deployment`.
 - **Monitoring:** SYNCED flag, queue depth, last-proof duration, last `fulfillBatch`
-  txid + energy, gas balance (`/health`).
+  txid + gas used, gas balance (`/health`).
 - **Fees:** a flat fee in the bridged asset, off by default (`BRIDGE_RETURN_FEE_*`,
   quoted at `GET /fees`, enforced at intake); a gas-derived schedule later (§B8).
-
-**Exit:** a fresh box recovers to SYNCED purely from chain; a live round trip uses
-the real Nile faucet USDT; metrics exposed.
 
 ---
 
 ## Testing & CI
 
-- Reuse the prover suite (`b1_guest.rs`, `b2_guest.rs`, `s1_*`, `s2_rebuild.rs`,
-  `accumulator_nonmembership.rs`, `nile_config.rs`) and the cross-stack
-  `check-vectors`.
-- New: service integration tests against a stub gateway + a mock TronGrid; the queue
-  timing/single-flight invariant; the Rust Tron tx build/sign vs `relayer-lib.js`
-  grouping; the verification-cache adversarial + measurement tests.
 - **Differential:** SP1 `execute` public values == S1 host precheck before any
   proof (existing invariant), now also through the service path.
 
@@ -209,8 +149,6 @@ the real Nile faucet USDT; metrics exposed.
 | Local Groth16 OOM (16 GB baseline) | high-RAM box lifts worker caps; retry on rare OOM |
 | Aggregator can't serve anchored inclusion | certified mode + **seal-keyed cache** (§R5) recovers the quorum saving without the missing endpoint |
 | Multi-burn certified assembly is B=1 today | explicit R1 deliverable |
-| Nile faucet USDT non-standard (`false` return) | probe first (R6); standard token or vault compat shim (`01`) |
 | Accumulator divergence / out-of-order events | SYNCED gate refuses to build (proven live) |
 | Stale root mid-flight | rebase (re-scan/rebuild/re-prove) |
-| Tron submission in Rust (no TronWeb) | `reqwest`+`k256`+keccak (SDK already pulls them); `relayer-lib.js` kept as a test oracle |
 | Disposable box loses pending burns | the burned blob is the wallet's recovery material and resubmittable by anyone (ZK_BACK3 §13) |

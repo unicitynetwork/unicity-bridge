@@ -1,5 +1,7 @@
 # 03 — Prover service
 
+Tron support was removed; the last state is tag `pre-tron-removal`.
+
 **Stack:** Rust. The verification logic is the `no_std` core of
 `state-transition-sdk-rust`; the zk relation is an **SP1 guest program** (RISC-V
 zkVM) wrapping that core; the proof is STARK→Groth16 for cheap on-chain
@@ -164,7 +166,6 @@ sequencer improves liveness but is untrusted.
 
 | Milestone | Prover deliverables |
 |---|---|
-| **M0** | scaffold `prover/` workspace; design `GuestInput`/`PublicValues` Rust types matching `00` §6/§7; confirm the SP1 Groth16 export exposes a **single public input** (the public-values digest) so the on-chain verifier stays within Tron's ~80 ms dry-run / energy budget (`01`) |
 | **M2** | E1+E2+E3 in the SDK with host tests + vector generators; guest relation for **B=1**; run in SP1 **execute** mode (no proof) to validate logic against `bridge-vectors/token`; S1 + S2 minimal |
 | **M3** | SP1 **prove** + Groth16 wrap; publish `VKEY`; one real proof verified on-chain (`01` M3); S3 real prover |
 | **M4** | ordered multi-burn batch (B>1) sharing one `UC*` + one accumulator transition; S2 order-coupled witnesses at batch scale; S4 sequencer/relayer; measure `B_max` |
@@ -196,4 +197,3 @@ sequencer improves liveness but is untrusted.
 | Proving time for long lineages | recursion/parallel lineage proofs (M5); measure per `00`/§14 |
 | Circuit drifts from SDK semantics | the circuit *reuses* the SDK core rather than re-implementing it (E1–E3 are thin); ZK_BACK3 §12 req. 2 |
 | keccak-in-guest cost | only 5 values use `K` (SP1 has an accelerated keccak syscall); rest is `H` (`00` §1) |
-| Tron Groth16 verifier energy / 80 ms dry-run limit (issue #6288) | bn254 works on Tron (`0x06/07/08`); the Groth16 wrap exposes one public input, keeping the verifier small; measure energy on Nile (`01`) |

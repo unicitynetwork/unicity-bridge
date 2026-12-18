@@ -68,3 +68,38 @@ fn assert_wire_executes(input: &bridge_return_guest::GuestInput) {
         public_values_digest(&input.public_values)
     );
 }
+
+#[test]
+fn v5_wire_bounds_release_group_burn_and_nested_node_counts() {
+    let input = build_b1_direct_bridge_fixture().input;
+    let wire = wire::encode_guest_input(&input);
+    let public_batch = 4 + 184 + 7 * 32;
+    let release_count = 4 + 184 + 7 * 32 + 4 + 32;
+    let group_count = release_count + 4 + 144;
+    let proof_len = group_count + 4 + 96;
+    let burn_count = proof_len + 4 + input.witness.accumulator_proof.len();
+    let token_len = burn_count + 4;
+    let token_bytes =
+        u32::from_be_bytes(wire[token_len..token_len + 4].try_into().unwrap()) as usize;
+    let nodes = token_len + 4 + token_bytes + 8 + 2 + 8 + 8;
+    for (offset, value) in [
+        (public_batch, 0),
+        (release_count, u32::MAX),
+        (group_count, 0),
+        (group_count, 2),
+        (proof_len, u32::MAX),
+        (burn_count, u32::MAX),
+        (nodes, u32::MAX),
+    ] {
+        let mut bad = wire.clone();
+        bad[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+        assert_eq!(
+            wire::decode_guest_input(&bad),
+            Err(bridge_return_core::BridgeCoreError::WireDecodeFailed)
+        );
+    }
+    let mut huge = wire;
+    huge[public_batch..public_batch + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    huge[release_count..release_count + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(wire::decode_guest_input(&huge).is_err());
+}

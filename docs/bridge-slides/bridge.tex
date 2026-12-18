@@ -118,7 +118,7 @@ Unicity Yellowpaper Appendix~\emph{Asset Bridging}.
 % ============================================================ Setting
 \begin{frame}{Setting}
 A fungible Unicity token may represent an asset held in custody on an
-\emph{external chain} ($\chi$), like an account-based EVM/TVM chain. Bridging is
+\emph{external chain} ($\chi$), like an account-based EVM chain. Bridging is
 \textbf{bidirectional}:
 \begin{itemize}
   \item \textbf{Bridge-in} (\emph{lock $\to$ mint}): lock the external asset in a
@@ -731,8 +731,8 @@ public events, based on data availability guarantee of the source blockchain.
         make the accumulator rebuildable from public data.}
 \end{itemize}
 \vskip1ex
-{\footnotesize \textbf{Implementation note.} On EVM/TVM chains a low-level asset
-transfer may not receive the caller's full remaining gas/energy after an expensive
+{\footnotesize \textbf{Implementation note.} On EVM chains a low-level asset
+transfer may not receive the caller's full remaining gas after an expensive
 proof verification in the same transaction; the vault budgets an explicit
 sufficient fee per transfer rather than relying on default forwarding.}
 \end{frame}
@@ -747,35 +747,25 @@ across the whole batch, so per-return cost falls as $1/B$.
 \begin{column}{0.5\textwidth}
 \footnotesize
 \[
-  \textsc{FulfilBatch}(B)\approx 267\text{,}779 + 19\text{,}347\cdot B \;\text{(energy)}
+  G_{\mathrm{per\ return}}(B) \approx
+  G_{\mathrm{verify}}/B + G_{\mathrm{leaf}}
 \]
-\begin{tabular}{@{}rrr@{}}
-\toprule
-$B$ & per-return energy & per-return \$$^\ast$ \\
-\midrule
-$1$   & $287\text{,}126$ & $\sim\!9.0$ \\
-$10$  & $46\text{,}125$  & $\sim\!1.5$ \\
-$100$ & $22\text{,}025$  & $\sim\!0.7$ \\
-$\infty$ & $19\text{,}347$ & $\sim\!0.6$ \\
-\bottomrule
-\end{tabular}
 \vskip0.5ex
-{\scriptsize $^\ast$Tron mainnet, measured Nile energy, 210 sun/energy, \$0.15/TRX (burn model).}
+The earlier Sepolia deployment measured 267,443 gas for the standalone
+verifier and 324,439 gas for a single-return settlement.
 \end{column}
 \begin{column}{0.5\textwidth}
 \footnotesize
 \textbf{Cost structure}
 \begin{itemize}
-  \item Proof verify ($\sim\!218$k energy) is \emph{per batch} $\Rightarrow$
+  \item Proof verification is \emph{per batch} $\Rightarrow$
         amortizes $1/B$.
-  \item Only the $\sim\!19$k/return transfer + leaf checks are truly per-return.
+  \item Only the transfer and leaf checks are truly per-return.
   \item Off-chain proving is one Groth16 proof per batch --- chain-agnostic;
         amortizes $1/B$ too.
-  \item Staking energy (Tron) turns the recurring fee into refundable capital
-        $\Rightarrow$ marginal on-chain cost $\to 0$.
 \end{itemize}
 \vskip0.5ex
-The relayer fronts energy and is reimbursed via $v_\mathsf{f}$; the vault enforces
+The relayer fronts gas and is reimbursed via $v_\mathsf{f}$; the vault enforces
 $v_\mathsf{f}\le v$ and pays the fee only before $t_d$.
 \end{column}
 \end{columns}
@@ -815,13 +805,13 @@ complete trusted configuration in one field.}
 \begin{itemize}\scriptsize
   \item \texttt{protocol/} --- the normative byte contract
         (\texttt{interop.md}) + conformance vectors every stack must reproduce.
-  \item \texttt{contracts/tron/} --- vault \& lock TVM contracts
+  \item \texttt{contracts/evm/} --- vault \& lock EVM contracts
         (\texttt{UnicityBridgeVault}, \texttt{UnicityLock}, SP1-verifier binding),
         Hardhat tests.
   \item \texttt{packages/bridge-core} --- chain-neutral TS interfaces
         (\texttt{BridgeSourceAdapter}/\texttt{ChainWallet}/\texttt{ChainClient}).
-  \item \texttt{packages/bridge-plugin-tron-usdt} --- first chain plugin: Tron
-        USDT verifier, wallet adapter, CLI/demo.
+  \item \texttt{packages/bridge-plugin} --- EVM bridge plugin,
+        ERC20 lock verifier, wallet adapter, CLI/demo.
   \item \texttt{prover/} --- Rust/SP1 return-prover workspace: \texttt{core}
         (no\_std byte contract), \texttt{guest} (SP1 circuit), \texttt{host},
         \texttt{sdk-ext} (bridge-only extensions over the token SDK),
@@ -872,7 +862,7 @@ no core engine change.
 \begin{column}{0.5\textwidth}
 \textbf{User-facing flows}
 \begin{itemize}\footnotesize
-  \item \textbf{Display}: bridged balances carry a ``bridged (USDT $\cdot$ Tron)''
+  \item \textbf{Display}: bridged balances carry a ``bridged (USDC $\cdot$ Ethereum)''
         badge; unknown/failed re-verify $\to$ ``unverified'', excluded from
         spendable; ``confirming ($N$ blocks)'' during finality.
   \item \textbf{Bridge in}: \texttt{approve} (one-time) $\to$ \texttt{lock} $\to$

@@ -20,8 +20,6 @@ export interface BridgeAssetConfig {
   readonly decimals?: number;
   /** Node URL for the family's RPC client (used when no client is injected). */
   readonly rpcUrl?: string;
-  /** Node API key, where the family's node wants one (TronGrid). */
-  readonly apiKey?: string;
 }
 
 export const DEFAULT_DECIMALS = 6;

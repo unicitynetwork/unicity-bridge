@@ -1,5 +1,5 @@
 # Build context for prover/Dockerfile: the prover workspace, the conformance
-# vectors, the deployment freeze, the trust base, and the Tron relayer script.
+# vectors, the deployment freeze, the trust base, and the EVM relayer script.
 # Everything else (sibling checkouts, build output, secrets) stays out.
 .git
 **/node_modules
@@ -12,8 +12,8 @@ aggregator-go
 unicity-yellowpaper-tex
 packages
 docs
-contracts/tron/artifacts
-contracts/tron/cache
+contracts/evm/artifacts
+contracts/evm/cache
 .env
 .env.*
 *.log

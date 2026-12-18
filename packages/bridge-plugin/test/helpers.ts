@@ -1,3 +1,5 @@
+import { SEPOLIA_USDC_BRIDGE, bridgeConfigFromManifest, type EvmBridgeManifest } from '../src/wallet/index.js';
+import { configHash } from '../src/bridge-back/index.js';
 import { NetworkId } from '@unicitylabs/state-transition-sdk/lib/api/NetworkId.js';
 import { SigningService } from '@unicitylabs/state-transition-sdk/lib/crypto/secp256k1/SigningService.js';
 import { EncodedPredicate } from '@unicitylabs/state-transition-sdk/lib/predicate/EncodedPredicate.js';
@@ -19,12 +21,12 @@ import {
   type SourceChainRpc,
   type SourceTxInfo,
   type BridgeAssetConfig,
-  TRON_NILE_CHAIN_ID,
+  SEPOLIA_CHAIN_ID,
   encodeBridgePaymentData,
 } from '../src/index.js';
 
-export const LOCK_CONTRACT = '410000000000000000000000000000000000000abc';
-export const USDT_CONTRACT = '410000000000000000000000000000000000000def';
+export const LOCK_CONTRACT = '0000000000000000000000000000000000000abc';
+export const USDT_CONTRACT = '0000000000000000000000000000000000000def';
 export const TXID = '11'.repeat(32);
 export const AMOUNT = 1_000_000n;
 export const NONCE = 7n;
@@ -33,15 +35,15 @@ export const CONFIRMATIONS = 20;
 export const NETWORK = NetworkId.fromId(4);
 
 export const CONFIG: BridgeAssetConfig = {
-  family: 'tron',
-  chainId: TRON_NILE_CHAIN_ID,
+  family: 'eip155',
+  chainId: SEPOLIA_CHAIN_ID,
   lockContract: LOCK_CONTRACT,
   assetContract: USDT_CONTRACT,
   confirmations: CONFIRMATIONS,
   decimals: 6,
 };
 
-export class MockTronRpc implements SourceChainRpc {
+export class MockEvmRpc implements SourceChainRpc {
   public constructor(
     public txInfo: SourceTxInfo | null,
     public tip: bigint,
@@ -82,14 +84,14 @@ export function makeLockLog(addressEvmHex: string, e: LockEventFields): SourceLo
 
 export interface Scenario {
   plugin: ReturnType<typeof createBridgePlugin>;
-  rpc: MockTronRpc;
+  rpc: MockEvmRpc;
   certifiedTx: CertifiedMintTransaction;
   tokenId: TokenId;
   recipientCommitmentBytes: Uint8Array;
 }
 
 /**
- * Build a fully valid bridged-token mint + matching mocked Tron lock. Overrides
+ * Build a fully valid bridged-token mint + matching mocked EVM lock. Overrides
  * let individual tests tamper with exactly one dimension.
  */
 export async function buildScenario(
@@ -103,7 +105,7 @@ export async function buildScenario(
     tokenType?: Uint8Array;
   } = {},
 ): Promise<Scenario> {
-  const plugin = createBridgePlugin(CONFIG, { rpc: new MockTronRpc(null, 0n) });
+  const plugin = createBridgePlugin(CONFIG, { rpc: new MockEvmRpc(null, 0n) });
 
   const recipientKey = SigningService.generate();
   const recipient = SignaturePredicate.create(recipientKey.publicKey);
@@ -125,7 +127,7 @@ export async function buildScenario(
   });
 
   const logs = overrides.logs ? overrides.logs(defaultLog) : [defaultLog];
-  const rpc = new MockTronRpc(
+  const rpc = new MockEvmRpc(
     { blockNumber, success: overrides.success ?? true, logs },
     tip,
   );
@@ -177,3 +179,20 @@ export function hexToBytes(hex: string): Uint8Array {
 }
 
 export { toEvmAddressHex };
+
+// A second EVM deployment for registry/dispatch and replaced-vault tests.
+export const REPLACED_VAULT = '0x' + 'cc'.repeat(20);
+const second = {
+  ...SEPOLIA_USDC_BRIDGE,
+  chainId: 1,
+  chainRef: 'eip155:1',
+  vault: '0x' + 'aa'.repeat(20),
+  replacedVaults: [REPLACED_VAULT],
+};
+const secondPlugin = createBridgePlugin({ ...CONFIG, chainId: second.chainId, lockContract: second.vault, assetContract: second.asset }, { rpc: new MockEvmRpc(null, 0n) });
+export const TEST_EVM_BRIDGE: EvmBridgeManifest = {
+  ...second,
+  tokenTypeHex: secondPlugin.tokenTypeHex,
+  coinIdHex: secondPlugin.coinIdHex,
+  configHash: toHex(configHash(bridgeConfigFromManifest(second, secondPlugin))),
+};

@@ -1,28 +1,12 @@
 # 01 — Source-chain contracts
 
-**Stack:** Solidity `^0.8.24`, Hardhat (`@nomicfoundation/hardhat-toolbox`),
-target TVM (Tron) first, EVM-compatible. Lives in `contracts/tron/` (extend) and
-a parallel `contracts/evm/` if/when an EVM deployment is needed (same sources,
-different deploy tooling).
+Tron support was removed; the last state is tag `pre-tron-removal`.
 
 **Owns:** custody of locked assets, the bridge-in lock record, on-chain proof
 verification, the replay accumulator root, and settlement. Conforms to
 [`00-interop-contract.md`](./00-interop-contract.md) §1–3, §7, §9.
 
 **Reference:** ZK_BACK3 §3, §9; `appendix-bridging.tex` "Settlement".
-
----
-
-## Scope note
-
-The existing `UnicityLock.sol` return path (`unlock`/`withdrawn`, per-nonce single
-withdrawal) is **superseded and not reused** — it is incompatible with ZK_BACK3:
-releases are keyed by **nullifier**, not lock nonce, because a deposit split on
-Unicity returns as many independent tokens; it also has no fee/deadline, no
-accumulator (O(locks) replay storage instead of one root), and no proof
-verification. We build the vault below fresh. The only things lifted from
-`UnicityLock` are the **TRC20 safe-transfer helpers** (USDT returns no bool) and
-the **reentrancy guard**.
 
 ---
 
@@ -95,18 +79,6 @@ chain-risk-critical piece.
 
 - **EVM:** use the canonical SP1 Groth16 verifier contract (bn254 precompiles
   `0x06/0x07/0x08` are standard).
-- **Tron (TVM):** bn254 add/mul/pairing precompiles `0x06/0x07/0x08` operate on
-  the same alt_bn128 parameters as Ethereum, so a standard snarkjs/SP1-generated
-  Groth16 verifier executes correctly. (Tron's documented precompile deviations
-  are at `0x03` and `0x09` — neither used by Groth16; SHA-256 `0x02` and native
-  `keccak256` are available; there is no Poseidon precompile, but Groth16 needs
-  none.) Two real constraints remain: **energy budgeting** — cost is roughly
-  comparable to Ethereum's ~200k gas but denominated in energy, so measure it on
-  Nile — and the **~80 ms CPU limit on `triggerconstantcontract` dry-runs** for
-  verifiers with many public inputs (Tron issue #6288). Both are mitigated by
-  SP1's Groth16 wrap exposing a **single public input** (the public-values
-  digest), keeping the on-chain verifier minimal. Deploy the verifier as a TVM
-  contract via tronbox/TronWeb.
 - The verifier address + `VKEY` are immutable per circuit version; a circuit
   upgrade is a new vault deployment (or a governed verifier swap behind timelock,
   M5).
@@ -114,15 +86,6 @@ chain-risk-critical piece.
 ---
 
 ## Phased work
-
-### M0 — design lock-in
-- Scaffold the fresh ZK_BACK3 vault (lock-in + accumulator return in one
-  contract); no reuse of the old `unlock`/`withdrawn` model.
-- Hash policy is fixed (`00` §1): keccak/ABI for
-  `configHash/lockDigest/returnRoot/lockRefRoot/domainTag`.
-- Deploy a standard Groth16 verifier (snarkjs/SP1) to Nile and **measure energy**
-  and dry-run latency for a single-public-input proof. The proof system is already
-  chosen; this is budgeting, not a feasibility gate.
 
 ### M1 — bridge-in hardened
 - Add `lockDigest[nonce]` storage to `lock()`; keep event fields.
@@ -140,14 +103,9 @@ chain-risk-critical piece.
 - Emit `Released`/`BatchFulfilled` exactly per `00` §6/§9 (accumulator rebuild
   depends on these).
 
-### M3 — real verifier
-- Wire the real SP1 Groth16 verifier (EVM first, then TVM port).
-- Deploy to Nile; settle one real proof produced by the prover track.
-- Pin `VKEY` from the prover's published circuit version.
-
 ### M4 — batching
 - No interface change (the vault is already batch-shaped). Add tests for N-leaf
-  batches, gas/energy ceilings, `B_max` discovery under TVM block limits.
+  batches, gas ceilings, `B_max` discovery under EVM block limits.
 
 ### M5 — production
 - Timelocked governance for `trustBaseAllowed` add/rotate (validator-set epochs)
@@ -166,16 +124,12 @@ chain-risk-critical piece.
   consumer of `config`, `lock`, `public`, settlement groups. **Build fails on
   vector mismatch.**
 - Property tests: stale-root rejection, duplicate nullifier/leaf, unsorted lock
-  refs, fee > amount, reentrancy, no-return TRC20.
-- Tron-specific: compile with tronbox/solc + deploy via TronWeb to Nile for the
-  energy/precompile measurements (hardhat is EVM-only; see existing
-  `hardhat.config.js` note).
+  refs, fee > amount, reentrancy, no-return ERC20.
 
 ## Risks
 
 | Risk | Mitigation |
 |---|---|
-| Tron Groth16 energy cost / 80 ms dry-run limit (issue #6288) | precompiles `0x06/07/08` work; SP1's single public input keeps the verifier small; measure energy on Nile at M0 |
 | Fresh vault address changes the TS `lockContract` trust anchor | coordinate the new address into `bridge-plugin-*` config + manifest at redeploy |
 | Vault holds pooled custody (no per-lock earmark) | matches ZK_BACK3 solvency argument; covered by value-conservation in the circuit, not on-chain |
 | `EMPTY_TREE_ROOT` mismatch with circuit/builder | pinned in `bridge-vectors/accumulator`; asserted in tests |

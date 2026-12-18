@@ -11,6 +11,7 @@ import {
   evmChainRef,
   LOCK_EVENT_TOPIC0,
   selectorHex,
+  toEvmAddressHex,
   toHex,
 } from '../src/index.js';
 import {
@@ -48,10 +49,15 @@ test('the Sepolia USDC manifest describes the deployed vault', () => {
   assert.equal(evmChainRef(11155111), 'eip155:11155111');
 });
 
-test('the eip155 derivation is the family-labelled one and differs from tron for the same inputs', () => {
+test('the eip155 derivation matches the frozen EVM identifiers', () => {
   assert.equal('0x' + toHex(deriveTokenType('eip155', 11155111, '0x' + USDC)), frozen().config.token_type);
   assert.equal('0x' + toHex(deriveCoinId('eip155', 11155111, '0x' + USDC)), frozen().config.coin_id);
-  assert.notEqual(toHex(deriveTokenType('tron', 11155111, USDC)), toHex(deriveTokenType('eip155', 11155111, USDC)));
+  assert.throws(() => deriveTokenType('unsupported' as never, 11155111, USDC), /Unsupported chain family/);
+});
+
+test('EVM addresses must be exactly twenty bytes', () => {
+  assert.equal(toEvmAddressHex('0x' + USDC.toUpperCase()), USDC);
+  assert.throws(() => toEvmAddressHex('41' + USDC), /Unrecognized address form/);
 });
 
 test('the JSON-RPC client shapes a receipt, the tip and a constant call', async () => {

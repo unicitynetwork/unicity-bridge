@@ -48,7 +48,7 @@ Cargo.lock
 
 proofs/
 artifacts/
-contracts/tron/cache/
+contracts/evm/cache/
 witnesses/
 sp1-cache/
 .sp1/

@@ -5,7 +5,7 @@
   "description": "Unicity external-asset bridge monorepo: protocol vectors, source-chain contracts, TypeScript bridge packages, and return prover.",
   "workspaces": [
     "packages/*",
-    "contracts/tron"
+    "contracts/evm"
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
@@ -13,8 +13,8 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "vectors": "cargo run --manifest-path protocol/vectors/gen/Cargo.toml --offline",
     "prover:test": "cargo test --manifest-path prover/Cargo.toml",
-    "contracts:build": "npm run build -w unicity-bridge-contracts-tron",
-    "contracts:test": "npm test -w unicity-bridge-contracts-tron"
+    "contracts:build": "npm run build -w unicity-bridge-contracts-evm",
+    "contracts:test": "npm test -w unicity-bridge-contracts-evm"
   },
   "engines": {
     "node": ">=22"

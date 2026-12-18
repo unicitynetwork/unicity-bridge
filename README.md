@@ -4,10 +4,10 @@ Bridge-owned monorepo for the Unicity external-asset bridge.
 
 ```text
 protocol/                 normative byte contract + conformance vectors
-contracts/tron/            the vault (Solidity, one source for Tron and Ethereum), tests,
-                           deploy and relayer scripts per chain family
+contracts/evm/            the EVM vault (Solidity), tests,
+                           deployment and relayer scripts
 packages/bridge-core/      chain-neutral TypeScript bridge interfaces
-packages/bridge-plugin/    lock verifier, wallet adapter and CLI/demo; tron and eip155 families
+packages/bridge-plugin/    lock verifier, wallet adapter and CLI/demo; EVM chains
 prover/                    Rust/SP1 return prover workspace
 bft-trustbase.testnet2.json Unicity testnet2 trust base
 deployments/               frozen deployment metadata
@@ -17,7 +17,7 @@ docs/dev-plan/             historical plans and status notes
 
 Copy `.env.example` to `.env` for local deploy, relayer, demo, and return-service
 commands. The example keeps deployment-specific public constants aligned with the
-Nile USDT deployment and uses placeholders for signer/API secrets. For the
+Sepolia USDC deployment and uses placeholders for signer/API secrets. For the
 return service, deploy a fresh grouped-settlement vault and select its manifest
 and a dedicated state directory explicitly. See [Operations](docs/OPERATIONS.md#5-running-the-service).
 

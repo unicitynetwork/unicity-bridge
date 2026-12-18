@@ -4,12 +4,12 @@ import { test } from 'node:test';
 import { mintBridgedToken, type BridgePayments } from '@unicitylabs/bridge-core';
 import { VerificationStatus } from '@unicitylabs/state-transition-sdk/lib/verification/VerificationStatus.js';
 
-import { MockTronRpc } from '../src/cli/scenario.js';
+import { MockEvmRpc } from '../src/cli/scenario.js';
 import {
   createBridgePlugin,
   decodeBridgePaymentData,
   toHex,
-  TRON_NILE_CHAIN_ID,
+  SEPOLIA_CHAIN_ID,
   BRIDGE_LOCK_JUSTIFICATION_TAG,
   BridgeLockJustification,
 } from '../src/index.js';
@@ -19,43 +19,41 @@ import {
   loadBridges,
   mergeBridgeTokenPlugins,
   mintedAgainst,
-  NILE_USDT_BRIDGE,
-  NILE_USDT_BRIDGE_V1,
   SEPOLIA_USDC_BRIDGE,
 } from '../src/wallet/index.js';
 import { MintJustificationVerifierService } from '@unicitylabs/state-transition-sdk/lib/transaction/verification/MintJustificationVerifierService.js';
 
 import { BridgeMintJustificationVerifier, fromHex } from '../src/index.js';
-import { buildScenario, CONFIG, makeLockLog } from './helpers.js';
+import { buildScenario, CONFIG, makeLockLog, TEST_EVM_BRIDGE, REPLACED_VAULT } from './helpers.js';
 
-const deps = () => ({ rpc: new MockTronRpc(null, 0n) });
+const deps = () => ({ rpc: new MockEvmRpc(null, 0n) });
 const noNestedTokens = (): void => {};
 
 test('bridgeTokenPlugin: one plugin per bridged asset, carrying one dispatching verifier under the asset tag, the STRICT one first', () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
+  const [loaded] = loadBridges(TEST_EVM_BRIDGE, deps());
   const plugin = bridgeTokenPlugin(loaded!);
 
-  assert.equal(plugin.id, `bridge:${NILE_USDT_BRIDGE.chainRef}:usdt`);
+  assert.equal(plugin.id, `bridge:${TEST_EVM_BRIDGE.chainRef}:usdc`);
   assert.equal(plugin.mintJustificationVerifiers.length, 1);
   assert.equal(plugin.mintJustificationVerifiers[0]!.tag, BRIDGE_LOCK_JUSTIFICATION_TAG);
   assert.equal((plugin.mintJustificationVerifiers[0] as BridgeMintJustificationVerifier).lockVerifiers[0], loaded!.plugin.verifier);
 });
 
 test('bridgeTokenPlugin: a single plugin registers on its own, replaced vaults included', () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
+  const [loaded] = loadBridges(TEST_EVM_BRIDGE, deps());
   const service = new MintJustificationVerifierService();
 
   for (const verifier of bridgeTokenPlugin(loaded!).mintJustificationVerifiers) service.register(verifier);
 });
 
 test('the policy revision names the vaults it trusts, so dropping a replaced vault reads as a new revision', () => {
-  const [withV1] = loadBridges(NILE_USDT_BRIDGE, deps());
-  const [withoutV1] = loadBridges({ ...NILE_USDT_BRIDGE, replacedVaults: [] }, deps());
+  const [withV1] = loadBridges(TEST_EVM_BRIDGE, deps());
+  const [withoutV1] = loadBridges({ ...TEST_EVM_BRIDGE, replacedVaults: [] }, deps());
   const revision = (bridge: typeof withV1) => bridgeTokenPlugin(bridge!).tokenIssuancePolicies[0]!.revision;
 
   assert.ok(revision(withV1));
   assert.notEqual(revision(withV1), revision(withoutV1));
-  assert.equal(revision(withV1), revision(loadBridges(NILE_USDT_BRIDGE, deps())[0]));
+  assert.equal(revision(withV1), revision(loadBridges(TEST_EVM_BRIDGE, deps())[0]));
 });
 
 test('bridgeTokenPlugin: the bridged token type must be minted against a lock or split off one, and alone issues the bridged coin', () => {
@@ -68,11 +66,11 @@ test('bridgeTokenPlugin: the bridged token type must be minted against a lock or
 });
 
 test('a replaced vault stays verify-only: its locks still back tokens of the same type', () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
+  const [loaded] = loadBridges(TEST_EVM_BRIDGE, deps());
   const plugin = bridgeTokenPlugin(loaded!);
   const verifiers = (plugin.mintJustificationVerifiers[0] as BridgeMintJustificationVerifier).lockVerifiers;
-  const lockedAt = (vault: string) => ({ chainId: NILE_USDT_BRIDGE.chainId, lockContract: fromHex(vault) }) as never;
-  const v1 = loadBridges(NILE_USDT_BRIDGE_V1, deps())[0]!.plugin.resolvedConfig.lockContractHex;
+  const lockedAt = (vault: string) => ({ chainId: TEST_EVM_BRIDGE.chainId, lockContract: fromHex(vault) }) as never;
+  const v1 = REPLACED_VAULT.slice(2);
 
   assert.deepEqual(
     verifiers.map((v) => v.accepts(lockedAt(v1))),
@@ -83,7 +81,7 @@ test('a replaced vault stays verify-only: its locks still back tokens of the sam
 });
 
 test('mergeBridgeTokenPlugins: one dispatching verifier over every vault, and every bridged type keeps its policy', () => {
-  const plugins = loadBridges([NILE_USDT_BRIDGE, SEPOLIA_USDC_BRIDGE], deps()).map(bridgeTokenPlugin);
+  const plugins = loadBridges([TEST_EVM_BRIDGE, SEPOLIA_USDC_BRIDGE], deps()).map(bridgeTokenPlugin);
   const merged = mergeBridgeTokenPlugins(plugins);
 
   assert.equal(merged.mintJustificationVerifiers.length, 1);
@@ -96,8 +94,8 @@ test('mergeBridgeTokenPlugins: one dispatching verifier over every vault, and ev
 });
 
 test('the adapter mint request carries the wallet-format value, the lock reason, and a 0-confirmation self verifier', async () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
-  const wallet = { getAddress: async () => 'TAddr', sendCall: async () => 'txid' };
+  const [loaded] = loadBridges(TEST_EVM_BRIDGE, deps());
+  const wallet = { getAddress: async () => '0x' + 'ab'.repeat(20), sendCall: async () => 'txid' };
   const rpc = { allowance: async () => 0n } as never;
   const adapter = createSourceAdapter(loaded!, wallet, rpc, deps());
 
@@ -118,8 +116,8 @@ test('the adapter mint request carries the wallet-format value, the lock reason,
 });
 
 test('decodeCommit reads the lock it finds: its position and the deposit it was made for', () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
-  const wallet = { getAddress: async () => 'TAddr', sendCall: async () => 'txid' };
+  const [loaded] = loadBridges(TEST_EVM_BRIDGE, deps());
+  const wallet = { getAddress: async () => '0x' + 'ab'.repeat(20), sendCall: async () => 'txid' };
   const adapter = createSourceAdapter(loaded!, wallet, { allowance: async () => 0n } as never, deps());
   const lock = makeLockLog(loaded!.plugin.resolvedConfig.lockContractHex, {
     nonce: 19n,
@@ -152,8 +150,8 @@ test('the self verifier accepts a lock that is in a block but not final; the str
 });
 
 test('mintBridgedToken maps the adapter request onto the wallet custom mint 1:1', async () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
-  const wallet = { getAddress: async () => 'TAddr', sendCall: async () => 'txid' };
+  const [loaded] = loadBridges(TEST_EVM_BRIDGE, deps());
+  const wallet = { getAddress: async () => '0x' + 'ab'.repeat(20), sendCall: async () => 'txid' };
   const adapter = createSourceAdapter(loaded!, wallet, { allowance: async () => 0n } as never, deps());
   const req = adapter.buildMintRequest({
     saltHex: 'a5'.repeat(32),
@@ -191,7 +189,7 @@ test('mintBridgedToken maps the adapter request onto the wallet custom mint 1:1'
 });
 
 test('mintedAgainst: only a token whose lock names this vault is returnable here', async () => {
-  const [loaded] = loadBridges(NILE_USDT_BRIDGE, deps());
+  const [loaded] = loadBridges(TEST_EVM_BRIDGE, deps());
   const cfg = loaded!.plugin.resolvedConfig;
   const lockedBy = (lockContractHex: string, chainId = cfg.chainId): Uint8Array =>
     new BridgeLockJustification({
@@ -206,7 +204,7 @@ test('mintedAgainst: only a token whose lock names this vault is returnable here
 
   assert.equal(await mintedAgainst(loaded!, lockedBy(cfg.lockContractHex)), true);
   assert.equal(await mintedAgainst(loaded!, lockedBy('ab'.repeat(20))), false, 'a superseded vault');
-  assert.equal(await mintedAgainst(loaded!, lockedBy(cfg.lockContractHex, TRON_NILE_CHAIN_ID + 1)), false, 'another chain');
+  assert.equal(await mintedAgainst(loaded!, lockedBy(cfg.lockContractHex, cfg.chainId + 1)), false, 'another chain');
   assert.equal(await mintedAgainst(loaded!, new Uint8Array([1, 2, 3])), false, 'not a lock justification at all');
   assert.equal(await mintedAgainst(loaded!, null), false, 'minted without a reason');
 });

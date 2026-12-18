@@ -4,9 +4,7 @@ import { VerificationStatus } from '@unicitylabs/state-transition-sdk/lib/verifi
 
 import {
   createBridgePlugin,
-  TRON_MAINNET_CHAIN_ID,
-  TRON_NILE_CHAIN_ID,
-  TRON_MAINNET_USDT,
+  SEPOLIA_CHAIN_ID,
   type BridgeAssetConfig,
 } from '../index.js';
 import { buildDemo, hexToBytes } from './scenario.js';
@@ -14,12 +12,12 @@ import { buildDemo, hexToBytes } from './scenario.js';
 const AMOUNT = 1_000_000n; // 1 USDT (6 decimals)
 const CONFIRMATIONS = 20;
 
-// Nile demo config (addresses are illustrative for the offline demo).
+// Sepolia demo config (addresses are illustrative for the offline demo).
 const DEMO_CONFIG: BridgeAssetConfig = {
-  family: 'tron',
-  chainId: TRON_NILE_CHAIN_ID,
-  lockContract: '41' + 'ab'.repeat(20),
-  assetContract: '41' + 'de'.repeat(20),
+  family: 'eip155',
+  chainId: SEPOLIA_CHAIN_ID,
+  lockContract: 'ab'.repeat(20),
+  assetContract: 'de'.repeat(20),
   confirmations: CONFIRMATIONS,
   decimals: 6,
 };
@@ -28,8 +26,8 @@ const noNestedTokens = (): void => {};
 
 interface Check {
   name: string;
-  expect: VerificationStatus;
-  build: () => Promise<{ status: VerificationStatus; message: string }>;
+  expect: VerificationStatus | 'retry';
+  build: () => Promise<{ status: VerificationStatus | 'retry'; message: string }>;
 }
 
 async function run(build: Awaited<ReturnType<typeof buildDemo>>): Promise<{ status: VerificationStatus; message: string }> {
@@ -38,8 +36,8 @@ async function run(build: Awaited<ReturnType<typeof buildDemo>>): Promise<{ stat
 }
 
 async function demo(): Promise<number> {
-  console.log('Unicity ⇽ Tron USDT bridge — offline security demo');
-  console.log('(mock Tron RPC; mint reason = self-contained lock proof)\n');
+  console.log('Unicity ⇽ EVM bridge — offline security demo');
+  console.log('(mock EVM RPC; mint reason = self-contained lock proof)\n');
 
   const checks: Check[] = [
     {
@@ -85,13 +83,18 @@ async function demo(): Promise<number> {
         }).then(run),
     },
     {
-      name: 'Attack: spend lock before finality (insufficient confirmations)',
-      expect: VerificationStatus.FAIL,
+      name: 'Wait for source finality (insufficient confirmations)',
+      expect: 'retry',
       build: () =>
         buildDemo(DEMO_CONFIG, AMOUNT, CONFIRMATIONS, {
           blockNumber: 1000n,
           tip: 1000n + BigInt(CONFIRMATIONS) - 1n,
-        }).then(run),
+        }).then(run).catch((err: unknown) => {
+          if (err instanceof Error && err.message.startsWith('Insufficient confirmations:')) {
+            return { status: 'retry' as const, message: err.message };
+          }
+          throw err;
+        }),
     },
   ];
 
@@ -103,16 +106,16 @@ async function demo(): Promise<number> {
       failures++;
     }
     const tag = ok ? '✔' : '✘ UNEXPECTED';
-    const verdict = status === VerificationStatus.OK ? 'OK  ' : 'FAIL';
+    const verdict = status === VerificationStatus.OK ? 'OK  ' : status === 'retry' ? 'RETRY' : 'FAIL';
     console.log(`${tag}  [${verdict}] ${check.name}`);
-    if (status === VerificationStatus.FAIL && message) {
+    if (status !== VerificationStatus.OK && message) {
       console.log(`         ↳ ${message}`);
     }
   }
 
   console.log('');
   if (failures === 0) {
-    console.log('All checks behaved as expected: valid token accepted, every attack rejected.');
+    console.log('All checks behaved as expected.');
     return 0;
   }
   console.error(`${failures} check(s) did not behave as expected.`);
@@ -123,20 +126,20 @@ async function verifyOnChain(args: Map<string, string>): Promise<number> {
   const tokenHex = args.get('token');
   const lockContract = args.get('lock');
   const rpcUrl = args.get('rpc');
-  if (!tokenHex || !lockContract || !rpcUrl) {
-    console.error('Usage: tron-usdt-bridge verify --token <hex> --lock <addr> --rpc <url> [--asset <addr>] [--chain mainnet|nile] [--api-key <key>] [--confirmations N]');
+  if (!tokenHex || !lockContract || !rpcUrl || !args.get('asset') || !args.get('chain')) {
+    console.error('Usage: evm-bridge verify --token <hex> --lock <addr> --rpc <url> --asset <addr> --chain <id> [--confirmations N]');
     return 2;
   }
-  const chain = (args.get('chain') ?? 'mainnet') === 'nile' ? TRON_NILE_CHAIN_ID : TRON_MAINNET_CHAIN_ID;
+  const chain = Number(args.get('chain'));
+  if (!Number.isSafeInteger(chain) || chain <= 0) throw new Error('Invalid EVM chain id');
   const config: BridgeAssetConfig = {
-    family: 'tron',
+    family: 'eip155',
     chainId: chain,
     lockContract,
-    assetContract: args.get('asset') ?? TRON_MAINNET_USDT,
+    assetContract: args.get('asset')!,
     confirmations: Number(args.get('confirmations') ?? CONFIRMATIONS),
     decimals: 6,
     rpcUrl,
-    apiKey: args.get('api-key'),
   };
   // Bridge tokens carry value in the wallet's format (SpherePaymentData, tag 39050); see src/value.ts.
   const plugin = createBridgePlugin(config);

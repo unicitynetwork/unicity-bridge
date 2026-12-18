@@ -23,9 +23,6 @@ export * from './identifiers.js';
 export * from './lock-event.js';
 export * from './LockMintJustificationVerifier.js';
 export * from './source-chain.js';
-export * from './tron/config.js';
-export * from './tron/family.js';
-export * from './tron/TronRpcClient.js';
 export * from './value.js';
 
 export interface CreateBridgePluginDeps {
@@ -69,7 +66,7 @@ export function createBridgePlugin(config: BridgeAssetConfig, deps: CreateBridge
     coinId,
   };
 
-  const rpc = deps.rpc ?? family.createRpc({ rpcUrl: config.rpcUrl, apiKey: config.apiKey });
+  const rpc = deps.rpc ?? family.createRpc({ rpcUrl: config.rpcUrl });
   const verifier = new LockMintJustificationVerifier(resolvedConfig, { rpc, extractAmount: deps.extractAmount });
 
   return {

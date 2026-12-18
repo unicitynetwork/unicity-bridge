@@ -4,7 +4,7 @@
  * A wallet may load several bridged assets across chains; this indexes the
  * resolved {LoadedBridge}s so a flow can address one deterministically. The
  * canonical key is **family + chain + asset** — expressed as `chainRef` (which
- * already encodes `family:chain`, e.g. `tron:0xcd8690dc`) plus the resolved asset
+ * already encodes `family:chain`, e.g. `eip155:11155111`) plus the resolved asset
  * hex. That key is **stable across vault redeploys**: a redeploy changes the vault
  * address (and `configHash`), but the same asset on the same chain keeps the same
  * key — so pending balances/records keep resolving to their bridge (00 "redeploy /
@@ -12,7 +12,7 @@
  * error and throws.
  *
  * Chain-neutral: it reads only `manifest.chainRef` + the plugin's resolved asset
- * hex / coinId / tokenType — no Tron-specific logic — so a second family drops in
+ * hex / coinId / tokenType, so a second family drops in
  * without touching this file.
  */
 import type { LoadedBridge } from './manifest.js';

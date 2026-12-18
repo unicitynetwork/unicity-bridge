@@ -17,12 +17,9 @@ use bridge_return_core::{
 use bridge_return_guest::{
     execute, execute_wire, BridgeBurnWitness, BurnVerification, GuestInput, RelationWitness,
 };
-use bridge_return_sdk_ext::accumulator::{
-    insert as accumulator_insert, verify_non_member, NonMembershipTerminal, NonMembershipWitness,
-    SmtProofStep, EMPTY_TREE_ROOT,
-};
+use bridge_return_sdk_ext::rsmt::{verify_non_member, NullifierTree, EMPTY_TREE_ROOT};
 use bridge_return_sdk_ext::bridge::{
-    decode_bridged_payment_data, BridgeLockJustification, TRON_USDT_LOCK_JUSTIFICATION_TAG,
+    decode_bridged_payment_data, BridgeLockJustification, BRIDGE_LOCK_JUSTIFICATION_TAG,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -47,6 +44,15 @@ pub enum HostError {
 
 pub type Result<T> = std::result::Result<T, HostError>;
 
+/// The accepted source family for deployment and vector configuration.
+pub fn evm_chain_family(config: &Value) -> Result<&'static str> {
+    match config.get("chain_family") {
+        None => Ok("eip155"),
+        Some(value) if value.as_str() == Some("eip155") => Ok("eip155"),
+        Some(_) => Err(HostError::Check("unsupported source chain family".into())),
+    }
+}
+
 pub fn check_vectors(root: &Path) -> Result<()> {
     let version = fs::read_to_string(root.join("VERSION"))?;
     if version.trim() != bridge_return_core::BRIDGE_PROTO_VERSION.to_string() {
@@ -64,6 +70,7 @@ pub fn check_vectors(root: &Path) -> Result<()> {
     check_reason(&read(root, "reason/reason-00.json")?)?;
     check_nullifier(&read(root, "nullifier/nullifier-00.json")?)?;
     check_accumulator(&read(root, "accumulator/accumulator-00.json")?)?;
+    check_batch_continuation(&read(root, "accumulator/accumulator-01.json")?)?;
     check_public(
         &read(root, "public/public-00.json")?,
         &read(root, "config/config-00.json")?,
@@ -87,7 +94,7 @@ fn check_config(v: &Value) -> Result<()> {
     eq_hex(
         "token_type",
         token_type(
-            input["chain_family"].as_str().unwrap_or("tron"),
+            evm_chain_family(input)?,
             str_field(input, "chain_id_str")?,
             str_field(input, "asset_evm_hex")?,
         ),
@@ -97,7 +104,7 @@ fn check_config(v: &Value) -> Result<()> {
     eq_hex(
         "coin_id",
         coin_id(
-            input["chain_family"].as_str().unwrap_or("tron"),
+            evm_chain_family(input)?,
             str_field(input, "chain_id_str")?,
             str_field(input, "asset_evm_hex")?,
         ),
@@ -129,7 +136,7 @@ fn check_lock(lock: &Value, config: &Value) -> Result<()> {
     if output.get("justification_cbor").is_some() {
         let wire = bytes_field(output, "justification_cbor")?;
         let justification =
-            BridgeLockJustification::from_cbor_bytes(&wire, TRON_USDT_LOCK_JUSTIFICATION_TAG)
+            BridgeLockJustification::from_cbor_bytes(&wire, BRIDGE_LOCK_JUSTIFICATION_TAG)
                 .map_err(|error| {
                     HostError::Check(format!("lock justification vector: {error:?}"))
                 })?;
@@ -262,6 +269,7 @@ fn check_accumulator(v: &Value) -> Result<()> {
         ));
     }
 
+    let mut tree = NullifierTree::new();
     let mut running = EMPTY_TREE_ROOT;
     for (idx, nullifier) in nullifiers.iter().enumerate() {
         let entry = &witnesses[idx];
@@ -275,14 +283,15 @@ fn check_accumulator(v: &Value) -> Result<()> {
                 "accumulator witness {idx} against_root mismatch"
             )));
         }
-        let witness = non_membership_witness_from_json(entry)?;
+        let witness = bytes_field(entry, "proof")?;
         if !verify_non_member(&running, nullifier, &witness) {
             return Err(HostError::Check(format!(
                 "accumulator witness {idx} does not verify"
             )));
         }
-        running = accumulator_insert(&running, nullifier, &witness)
-            .ok_or_else(|| HostError::Check(format!("accumulator insert {idx} failed")))?;
+        tree.insert(*nullifier)
+            .map_err(|e| HostError::Check(format!("accumulator insert {idx} failed: {e:?}")))?;
+        running = tree.root();
         if running != roots[idx] || running != b32_field(entry, "new_root")? {
             return Err(HostError::Check(format!(
                 "accumulator root {idx} mismatch: actual=0x{} expected=0x{}",
@@ -290,6 +299,49 @@ fn check_accumulator(v: &Value) -> Result<()> {
                 hex::encode(roots[idx])
             )));
         }
+    }
+    Ok(())
+}
+
+fn check_batch_continuation(v: &Value) -> Result<()> {
+    let input = &v["in"];
+    let output = &v["out"];
+    let keys = array_field(input, "nullifiers")?
+        .iter()
+        .map(|value| b32_value(value, "nullifier"))
+        .collect::<Result<Vec<_>>>()?;
+    let mut tree = NullifierTree::new();
+    for prior in array_field(input, "prior_nullifiers")? {
+        tree.insert(b32_value(prior, "prior nullifier")?)
+            .map_err(|err| HostError::Check(format!("continuation history: {err:?}")))?;
+    }
+    let (built_proof, next) = tree
+        .prove_batch(&keys)
+        .map_err(|err| HostError::Check(format!("continuation proof builder: {err:?}")))?;
+    eq_hex("continuation old root", tree.root(), output, "spent_root_old")?;
+    eq_hex("continuation new root", next.root(), output, "spent_root_new")?;
+    eq_hex_vec("continuation proof bytes", &built_proof, output, "proof")?;
+
+    let mut guest = fixture::benchmark_burns(3);
+    let mut burns: Vec<_> = guest
+        .return_leaves
+        .into_iter()
+        .zip(guest.witness.bridge_burns)
+        .collect();
+    burns.sort_unstable_by(|(left, _), (right, _)| right.nullifier.cmp(&left.nullifier));
+    if !burns.iter().map(|(leaf, _)| leaf.nullifier).eq(keys) {
+        return Err(HostError::Check("continuation burn order mismatch".into()));
+    }
+    (guest.return_leaves, guest.witness.bridge_burns) = burns.into_iter().unzip();
+    guest.public_values.return_root = return_root(&guest.return_leaves);
+    guest.public_values.spent_root_old = b32_field(output, "spent_root_old")?;
+    guest.public_values.spent_root_new = b32_field(output, "spent_root_new")?;
+    guest.witness.accumulator_proof = bytes_field(output, "proof")?;
+    let wire = bridge_return_guest::wire::encode_guest_input(&guest);
+    let result = execute_wire(&wire)
+        .map_err(|err| HostError::Check(format!("guest continuation rejected: {err:?}")))?;
+    if result.public_values != guest.public_values {
+        return Err(HostError::Check("continuation public values mismatch".into()));
     }
     Ok(())
 }
@@ -354,10 +406,7 @@ fn check_token(token: &Value, config: &Value) -> Result<()> {
         .iter()
         .map(lock_ref_from_json)
         .collect::<Result<Vec<_>>>()?;
-    let accumulator_witnesses = array_field(input, "accumulator_witnesses")?
-        .iter()
-        .map(non_membership_witness_from_json)
-        .collect::<Result<Vec<_>>>()?;
+    let accumulator_proof = bytes_field(input, "accumulator_proof")?;
     // Two schemas: the single-burn vector carries `token_cbor`/`trust_base`/…
     // directly under `in`; the multi-burn (B>1) vector nests one such entry per
     // burn under `in.burns`. Treat the legacy single-burn shape as a one-element
@@ -377,7 +426,7 @@ fn check_token(token: &Value, config: &Value) -> Result<()> {
         return_leaves: leaves,
         sorted_lock_refs: refs,
         witness: RelationWitness {
-            accumulator_witnesses,
+            accumulator_proof,
             bridge_burns,
         },
     };
@@ -506,32 +555,6 @@ fn trust_base_from_json(v: &Value) -> Result<RootTrustBase> {
         .validate()
         .map_err(|err| HostError::Check(format!("trust base: {err}")))?;
     Ok(trust_base)
-}
-
-fn non_membership_witness_from_json(v: &Value) -> Result<NonMembershipWitness> {
-    let terminal = match str_field(&v["terminal"], "kind")? {
-        "empty" => NonMembershipTerminal::Empty,
-        "occupied" => NonMembershipTerminal::Occupied {
-            key: b32_field(&v["terminal"], "key")?,
-        },
-        other => {
-            return Err(HostError::Check(format!(
-                "unknown accumulator terminal kind {other}"
-            )))
-        }
-    };
-    let steps = array_field(v, "steps")?
-        .iter()
-        .map(|step| {
-            Ok(SmtProofStep::new(
-                u8::try_from(u64_field(step, "depth")?).map_err(|_| {
-                    HostError::Check("accumulator step depth exceeds u8".to_string())
-                })?,
-                b32_field(step, "sibling_hash")?,
-            ))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(NonMembershipWitness::new(terminal, steps))
 }
 
 fn str_field<'a>(v: &'a Value, field: &str) -> Result<&'a str> {

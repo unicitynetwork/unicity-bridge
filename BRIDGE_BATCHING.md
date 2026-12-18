@@ -58,15 +58,15 @@ prover/crates/service/src/config.rs  ServiceConfig from env (§10)
 prover/crates/service/tests/service_api.rs  API tests over fixtures with Submitter::none(), ChainEvents::none()
 prover/crates/service/README.md      API and status semantics; update it
 prover/docker/entrypoint.sh, prover/Dockerfile, docker-compose.yml   the container; volumes sp1-artifacts:/root/.sp1, return-data:/data
-contracts/tron/contracts/UnicityBridgeVault.sol   fulfillBatch (§4.3)
-contracts/tron/scripts/relayer.js    `events` (chain log for s2) and `settle --stdin` (S4), the default commands the service shells out to
+contracts/evm/contracts/UnicityBridgeVault.sol   fulfillBatch (§4.3)
+contracts/evm/scripts/relayer-eth.js    `events` (chain log for s2) and `settle --stdin` (S4), the default commands the service shells out to
 packages/bridge-plugin/src/wallet/return-client.ts   the wallet's client: statuses, ReturnRecord, typed errors
 sphere/src/modules/bridge/bridgeOut.ts, store.ts, useBridgeOut.ts   the wallet's return records, polling, resubmission, retry
 docs/spec/ZK_BACK3.md                the return-path spec: §7 relation layers, §9 batch atomicity, §10 off-chain roles
 docs/dev-plan/07-return-service.md   service design; R1 "multi-burn certified assembly", R2 sequencer/queue
 docs/OPERATIONS.md                   how the service is run and watched; §8 failure modes; update it
 unicity-yellowpaper-tex/appendix-bridging.tex   "Batched Proving" section; B_max default 64; the three stages
-deployments/nile/nile-usdt-v2.json   the live v2 deployment (config hash 0xfa77a13a…, vkey 0x0039a542…)
+deployments/sepolia/sepolia-usdc.json   the earlier Sepolia deployment
 ```
 
 ## 3. How the return path works today
@@ -124,7 +124,7 @@ become `failed` with kind `chain_rejected`, recoverable.
 bytes; `Sp1Groth16` calls `bridge_return_host::sp1::real_groth16` in
 `spawn_blocking`, writing the proof under `BRIDGE_RETURN_PROOF_DIR`.
 `Submitter::submit` (`submitter.rs`) pipes the `BatchBundle` JSON to
-`BRIDGE_RETURN_SUBMIT_CMD` (`relayer.js settle --stdin`), which builds and
+`BRIDGE_RETURN_SUBMIT_CMD` (`relayer-eth.js settle --stdin`), which builds and
 sends `fulfillBatch`; a bundle without proof bytes is refused before spawning.
 Outcomes: `Submitted{txid}` → `submitted` then `settled`; `Failed` → `failed`
 with kind `submission_failed`, recoverable; `Skipped` (no submitter) → stays
@@ -197,13 +197,7 @@ non-empty, `batchSize == leaves.length`, `returnRoot`, `lockRefRoot`, lock refs
 strictly ascending and each digest equal to the stored `lockDigest[nonce]`,
 per-leaf `fee <= amount`, `sum == totalAmount`; then sets `spentRoot`, emits
 `BatchFulfilled`, and pays each leaf (fee only before the deadline, principal
-always). The Nile v2 vault is push-payment: a recipient whose transfer reverts
-reverts the whole batch (ZK_BACK3 §9 "batch atomicity"; the spec's answer is
-to pre-simulate and drop the offending leaf). Measured energy on Nile: about
-267,779 fixed plus 19,347 per leaf (`docs/dev-plan/05-cost-analysis.md`); a
-2-leaf batch has been settled on Nile from fixtures. `B_max` default 64 in the
-yellowpaper, "bounded by external block gas/energy"; the practical bound on
-Tron has not been measured above 2.
+always). For a push-payment vault a reverting recipient reverts the entire batch; pre-simulation can identify the offending leaf. Pull-payment vaults credit the recipients instead. Measure the gas limit of the largest batch on the target chain.
 
 ### 4.4 Cost shape
 
@@ -255,7 +249,7 @@ the wrap and the on-chain fixed cost; it does not shorten the wait.
 - Lock refs strictly ascending, unique. Deduplicate identical refs across
   burns; refuse conflicting ones.
 - `batch_size` fits `u32`; cap by configuration far below that, starting from
-  the yellowpaper's 64, and treat the Tron energy ceiling as unmeasured.
+  the yellowpaper's 64, and measure the target chain's gas ceiling.
 - Nullifier already spent on chain: that burn is already settled (or
   double-submitted); mark it `settled` if a `Released` event exists for it,
   else `failed` final, and drop it from the batch.
@@ -263,7 +257,7 @@ the wrap and the on-chain fixed cost; it does not shorten the wait.
   the same burns onto the new root and prove again. The current code names this
   case but the loop does not implement the re-prove.
 - Push-mode settlement atomicity: pre-simulate `fulfillBatch` before sending
-  (a constant-call against the node; `relayer.js` does not do this today, so
+  (a constant-call against the node; `relayer-eth.js` does not do this today, so
   it is a small addition to the settle command or a new `simulate` command)
   and exclude a leaf whose transfer would revert; the excluded burn is failed
   with a reason, not retried blindly.
@@ -374,10 +368,10 @@ Existing (`config.rs`, `entrypoint.sh`): `BRIDGE_RETURN_PROVE_MODE`,
 (default 1), `BRIDGE_RETURN_MAX_WAIT_SECS` (default 60), `SP1_GUEST_ELF`,
 `BRIDGE_RETURN_PROOF_DIR` (`/data/proofs`), `BRIDGE_RETURN_SUBMIT_CMD`,
 `BRIDGE_RETURN_EVENTS_CMD`, `BRIDGE_RETURN_BIND`, `BRIDGE_CONFIG_HASH`
-(optional cross-check), `TRON_SK`, `TRON_VAULT`, `TRON_RPC_URL`.
+(optional cross-check), `ETH_SK`, `ETH_VAULT`, `ETH_RPC_URL`.
 
 Proposed: `BRIDGE_RETURN_BATCH_TARGET` becomes the maximum batch size (default
-from the yellowpaper's 64, lowered until the Tron ceiling is measured);
+from the yellowpaper's 64, lowered until the EVM gas ceiling is measured);
 `BRIDGE_RETURN_MAX_WAIT_SECS` becomes an optional minimum collection time
 before the first proof when the service is idle (default 0); new:
 `BRIDGE_RETURN_STATE_PATH` (default under `/data`), retry backoff and the
@@ -413,7 +407,7 @@ Orchestrator, with fakes and a controllable clock:
   become one batch and both records report the same `batchId` and settle.
 
 Live checks after implementation (documented, not automated): a 2-burn batch
-proven in `sp1_groth16` and settled on the Nile v2 vault; a measured energy
+proven in `sp1_groth16` and settled on the target EVM vault; a measured gas
 figure for the largest batch the deployment will allow.
 
 ## 12. Out of scope
@@ -421,7 +415,7 @@ figure for the largest batch the deployment will allow.
 Recursion (yellowpaper stage 3), anchored verification, GPU or network
 proving, fees, any change to the guest, the vault, the deployment config or
 the wallet's API, token or vault versioning, parallel proving, a Rust
-replacement for `relayer.js` (keep shelling out; keep the stdin/stdout
+replacement for `relayer-eth.js` (keep shelling out; keep the stdin/stdout
 contract so it can be swapped later).
 
 ## 13. Decisions the plan must make and justify
@@ -461,8 +455,8 @@ with `docker compose up -d return-service`. Docs to update with the change:
 4. `prover/crates/guest/src/lib.rs` (the relation; what a batch must look like).
 5. `docs/spec/ZK_BACK3.md` §7, §9, §10; `docs/dev-plan/07-return-service.md` R1, R2.
 6. `unicity-yellowpaper-tex/appendix-bridging.tex`, section "Batched Proving".
-7. `contracts/tron/contracts/UnicityBridgeVault.sol::fulfillBatch`;
-   `contracts/tron/scripts/relayer.js` for the `events` and `settle` contracts.
+7. `contracts/evm/contracts/UnicityBridgeVault.sol::fulfillBatch`;
+   `contracts/evm/scripts/relayer-eth.js` for the `events` and `settle` contracts.
 8. `packages/bridge-plugin/src/wallet/return-client.ts` and
    `sphere/src/modules/bridge/bridgeOut.ts` for what the wallet expects.
 
@@ -489,10 +483,4 @@ Uncommitted, on the branches named in the resume note, all tests green:
   recoverable failures stay active with retry and backoff; returns row with
   expandable address and retry button; status-aware post-burn message.
 
-The container `bridge-return-service` runs the rebuilt image in
-`precheck_only`. On Nile: v2 vault `TBKJ84417jdxo6j92TxQuYpZdRZGaeZVrv`. The
-owner bridged USDT in against v2 and burned once on 2026-09-22; in precheck
-mode that return ended as a recoverable `submission_failed` and sits in the
-wallet's records, retryable once the service proves for real. One v1 token
-was burned earlier by mistake and is unreturnable. Commit the above before
-starting the batching branch, or branch from it; do not mix the two changes.
+This historical deployment was retired. Tron support was removed; the last state is tag `pre-tron-removal`.

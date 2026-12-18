@@ -8,7 +8,7 @@ use std::{env, fs};
 use bridge_return_core::{u256_from_u64, BridgeConfig, ReturnLeaf};
 use bridge_return_guest::wire;
 use bridge_return_host::s1::build_certified_guest_input;
-use bridge_return_sdk_ext::bridge::TRON_USDT_LOCK_JUSTIFICATION_TAG;
+use bridge_return_sdk_ext::bridge::BRIDGE_LOCK_JUSTIFICATION_TAG;
 use serde_json::Value;
 use unicity_token::api::bft::RootTrustBase;
 use unicity_token::transaction::Token;
@@ -63,7 +63,7 @@ fn main() {
         config,
         token,
         trust_base,
-        TRON_USDT_LOCK_JUSTIFICATION_TAG,
+        BRIDGE_LOCK_JUSTIFICATION_TAG,
         leaf,
     )
     .expect("build certified guest input");

@@ -1,7 +1,7 @@
 # Unicity Bridge Repository
 
 This repository is the canonical bridge-owned monorepo for the Unicity
-external-asset bridge (Tron/EVM <-> Unicity). It owns the bridge protocol
+external-asset bridge (EVM <-> Unicity). It owns the bridge protocol
 contract, conformance vectors, source-chain contracts, TypeScript bridge
 packages, return prover, deployment metadata, and bridge documentation.
 
@@ -15,9 +15,9 @@ or commit them here.
 |---|---|---|
 | `protocol/interop.md` | spec | Normative byte-level cross-stack contract |
 | `protocol/vectors/` | Rust + JSON | Reference generator and conformance fixtures |
-| `contracts/tron/` | Solidity / Hardhat | Tron/TVM bridge vault and verifier integration |
+| `contracts/evm/` | Solidity / Hardhat | EVM bridge vault and verifier integration |
 | `packages/bridge-core/` | TypeScript | Chain-neutral bridge interfaces and wallet boundaries |
-| `packages/bridge-plugin/` | TypeScript | Tron USDT bridge plugin, verifier, wallet adapter, CLI/demo |
+| `packages/bridge-plugin/` | TypeScript | EVM bridge plugin, verifier, wallet adapter, CLI/demo |
 | `prover/` | Rust / SP1 | Return relation, host tooling, prover service |
 | `bft-trustbase.testnet2.json` | JSON | Unicity testnet2 trust base |
 | `deployments/` | JSON | Frozen deployment configs |
@@ -68,7 +68,7 @@ cd protocol/vectors/gen && cargo run --offline
 Contracts:
 
 ```bash
-cd contracts/tron
+cd contracts/evm
 npm run build
 npm test
 ```
@@ -111,7 +111,7 @@ development links.
   "TransferTx": 39045,
   "SplitManifest": 39046,
   "BridgeMintReason": 39048,
-  "TronUsdtLockJustification": 1330002,
+  "BridgeLockJustification": 1330002,
   "SpherePaymentData": 39050,
   "SphereTokenBlob": 39051,
 

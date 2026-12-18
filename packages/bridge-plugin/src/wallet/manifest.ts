@@ -23,19 +23,6 @@ import type { LockMintJustificationVerifier } from '../LockMintJustificationVeri
 
 export type { BridgeManifestBase } from '@unicitylabs/bridge-core';
 export { evmChainRef } from '../evm/family.js';
-export { tronChainRef } from '../tron/family.js';
-
-/** A Tron-family bridged-asset manifest. `chainId` is Tron's genesis-derived id, cross-checked against `chainRef`. */
-export interface TronBridgeManifest extends BridgeManifestBase {
-  readonly family: 'tron';
-  readonly settlementVersion?: 1 | 2;
-  readonly chainId: number;
-  /** Tron HTTP RPC base URL. */
-  readonly rpcUrl: string;
-  /** Optional TronGrid API key. */
-  readonly apiKey?: string;
-}
-
 /** An Ethereum-family (eip155) bridged-asset manifest. `chainId` is the EIP-155 id, cross-checked against `chainRef`. */
 export interface EvmBridgeManifest extends BridgeManifestBase {
   readonly family: 'eip155';
@@ -45,7 +32,7 @@ export interface EvmBridgeManifest extends BridgeManifestBase {
   readonly rpcUrl: string;
 }
 
-export type BridgeManifest = TronBridgeManifest | EvmBridgeManifest;
+export type BridgeManifest = EvmBridgeManifest;
 
 /** A manifest entry resolved into everything the wallet needs to use it. */
 export interface LoadedBridge {
@@ -68,7 +55,6 @@ export function assetConfigFromManifest(m: BridgeManifest, confirmations: number
     confirmations,
     decimals: m.decimals,
     rpcUrl: m.rpcUrl,
-    apiKey: m.family === 'tron' ? m.apiKey : undefined,
   };
 }
 

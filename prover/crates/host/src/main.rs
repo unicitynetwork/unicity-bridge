@@ -229,7 +229,7 @@ fn emit_config(path: Option<String>) -> bridge_return_host::Result<()> {
     };
 
     let source_chain_id = u64f("source_chain_id")?;
-    let chain_family = chain_family(&json);
+    let chain_family = bridge_return_host::evm_chain_family(&json)?;
     let vault: [u8; 20] = arr("vault", 20)?.try_into().unwrap();
     let asset: [u8; 20] = arr("asset", 20)?.try_into().unwrap();
     let reason_tag = u64f("reason_tag")?;
@@ -323,12 +323,13 @@ fn emit_settlement(
     let asset: [u8; 20] = arr("asset", 20)?.try_into().unwrap();
     let chain_id_str = source_chain_id.to_string();
     let asset_evm_hex = hex::encode(asset);
+    let chain_family = bridge_return_host::evm_chain_family(&json)?;
     let config = BridgeConfig {
         source_chain_id,
         vault: arr("vault", 20)?.try_into().unwrap(),
         asset,
-        token_type: token_type(chain_family(&json), &chain_id_str, &asset_evm_hex),
-        coin_id: coin_id(chain_family(&json), &chain_id_str, &asset_evm_hex),
+        token_type: token_type(chain_family, &chain_id_str, &asset_evm_hex),
+        coin_id: coin_id(chain_family, &chain_id_str, &asset_evm_hex),
         reason_tag: u64f("reason_tag")?,
         lock_domain: arr("lock_domain", 32)?.try_into().unwrap(),
         nullifier_domain: arr("nullifier_domain", 32)?.try_into().unwrap(),
@@ -399,7 +400,7 @@ fn s2_rebuild(input_path: Option<String>) -> bridge_return_host::Result<()> {
     let acc = rebuild_verified(&log)?;
     let h = |b: &[u8]| format!("0x{}", hex::encode(b));
     let mut out = serde_json::json!({
-        "batches_replayed": log.batches.len(),
+        "batches_replayed": acc.batches.len(),
         "spent_count": acc.spent_count,
         "spent_root": h(&acc.spent_root),
         "verified_against_chain": log.on_chain_spent_root.is_some(),
@@ -423,7 +424,7 @@ fn s2_rebuild(input_path: Option<String>) -> bridge_return_host::Result<()> {
         out["next_batch"] = serde_json::json!({
             "spent_root_old": h(&nb.spent_root_old),
             "spent_root_new": h(&nb.spent_root_new),
-            "witnesses": nb.witnesses.len(),
+            "accumulator_proof": h(&nb.proof),
         });
     }
     println!("{}", serde_json::to_string_pretty(&out).expect("serialize"));
@@ -465,12 +466,13 @@ fn emit_settlement_continued(input_path: Option<String>) -> bridge_return_host::
     let asset: [u8; 20] = field("asset", 20)?.try_into().unwrap();
     let chain_id_str = source_chain_id.to_string();
     let asset_evm_hex = hex::encode(asset);
+    let chain_family = bridge_return_host::evm_chain_family(&json)?;
     let config = BridgeConfig {
         source_chain_id,
         vault: field("vault", 20)?.try_into().unwrap(),
         asset,
-        token_type: token_type(chain_family(&json), &chain_id_str, &asset_evm_hex),
-        coin_id: coin_id(chain_family(&json), &chain_id_str, &asset_evm_hex),
+        token_type: token_type(chain_family, &chain_id_str, &asset_evm_hex),
+        coin_id: coin_id(chain_family, &chain_id_str, &asset_evm_hex),
         reason_tag: u64f("reason_tag")?,
         lock_domain: field("lock_domain", 32)?.try_into().unwrap(),
         nullifier_domain: field("nullifier_domain", 32)?.try_into().unwrap(),
@@ -571,12 +573,13 @@ fn emit_settlement_b2(
     let asset: [u8; 20] = arr("asset", 20)?.try_into().unwrap();
     let chain_id_str = source_chain_id.to_string();
     let asset_evm_hex = hex::encode(asset);
+    let chain_family = bridge_return_host::evm_chain_family(&json)?;
     let config = BridgeConfig {
         source_chain_id,
         vault: arr("vault", 20)?.try_into().unwrap(),
         asset,
-        token_type: token_type(chain_family(&json), &chain_id_str, &asset_evm_hex),
-        coin_id: coin_id(chain_family(&json), &chain_id_str, &asset_evm_hex),
+        token_type: token_type(chain_family, &chain_id_str, &asset_evm_hex),
+        coin_id: coin_id(chain_family, &chain_id_str, &asset_evm_hex),
         reason_tag: u64f("reason_tag")?,
         lock_domain: arr("lock_domain", 32)?.try_into().unwrap(),
         nullifier_domain: arr("nullifier_domain", 32)?.try_into().unwrap(),
@@ -643,11 +646,6 @@ fn emit_settlement_b2(
 
 // The trust-base hash the vault's `setTrustBaseAllowed` must allow — the SDK
 // `canonical_hash` of a trust-base JSON (SHA-256/CBOR, 00 §1).
-/// The CAIP-2 namespace the asset lives in; the Nile records predate the field.
-fn chain_family(config: &serde_json::Value) -> &str {
-    config["chain_family"].as_str().unwrap_or("tron")
-}
-
 fn emit_trust_base_hash(path: Option<String>) -> bridge_return_host::Result<()> {
     let path = path.ok_or_else(|| {
         bridge_return_host::HostError::Check("missing trust-base.json".to_string())

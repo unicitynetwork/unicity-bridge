@@ -52,7 +52,7 @@ export function assertLockAmount(amount: bigint): void {
 
 /** Decoded contents of a lock justification (the token's mint reason). */
 export interface BridgeLockJustificationData {
-  /** Source chain id (Tron mainnet 728126428, Nile 3448148188, Sepolia 11155111). */
+  /** Source chain id (Ethereum mainnet 1, Sepolia 11155111). */
   readonly chainId: number;
   /** 20-byte address of the canonical vault (lock) contract. */
   readonly lockContract: Uint8Array;

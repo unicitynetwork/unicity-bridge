@@ -23,30 +23,30 @@ as the SDK's own `SplitMintJustificationVerifier`.
 ## Logic vs. configuration (kept separate)
 
 **Logic (code, per asset family):** one `IMintJustificationVerifier`
-implementation. For Tron TRC20 it lives in the standalone package
+implementation. For ERC20 assets on EVM it lives in the standalone package
 `bridge-plugin/`. It is pure validation logic: decode justification →
 RPC checks → binding checks. It depends only on `@unicitylabs/state-transition-sdk`
-(types) and `fetch` (Tron HTTP API is plain JSON — no `tronweb`), so it runs in
+(types) and `fetch` for JSON-RPC, so it runs in
 browser and Node ≥ 22 alike and stays out of the core SDK.
 
 **Configuration (data, per asset):** distributable JSON.
 
 ```jsonc
 {
-  "asset": "tron-usdt",
+  "family": "eip155",
   "cborTag": 1330002,
-  "tokenTypeHex": "…32 bytes…",      // == SHA256("unicity-bridge:tron:<chainId>:<assetHex>")
+  "tokenTypeHex": "…32 bytes…",      // == SHA256("unicity-bridge:eip155:<chainId>:<assetHex>")
   "coinIdHex":   "…32 bytes…",
   "decimals": 6,
-  "chainId": "0x2b6653dc",            // Tron mainnet (Nile: 0xcd8690dc)
-  "lockContract": "41…",              // canonical UnicityLock (trust anchor)
-  "assetContract": "41…",             // USDT TRC20 (trust anchor)
-  "confirmations": 20,
-  "rpcUrls": ["https://api.trongrid.io"]
+  "chainId": 11155111,               // Sepolia
+  "lockContract": "0x…",              // canonical UnicityLock (trust anchor)
+  "assetContract": "0x…",             // ERC20 (trust anchor)
+  "confirmations": 12,
+  "rpcUrls": ["https://ethereum-sepolia-rpc.publicnode.com"]
 }
 ```
 
-The contract/asset/chain fields are **trust anchors** — they decide which Tron
+The contract/asset/chain fields are **trust anchors** — they decide which EVM
 deployment is authoritative. The verifier rejects any justification that does not
 match them, so shipping the right config is part of the security model.
 
@@ -69,7 +69,7 @@ never assume validity.
 ## Where it is wired
 
 - **Standalone plugin:** `bridge-plugin/` exports
-  `createTronUsdtBridgePlugin(config)` → `{ tokenTypeHex, coinIdHex, cborTag, verifier }`.
+  `createBridgePlugin(config)` → `{ tokenTypeHex, coinIdHex, cborTag, verifier }`.
 - **sphere-sdk (generic seams, no bridge code):** `TokenPlugin`
   `{ id, mintJustificationVerifiers, tokenIssuancePolicies }` registered via `Sphere.init({ plugins })`
   / `EngineConfig.plugins` next to the SDK's split verifier; `mintDataToken`
@@ -104,7 +104,7 @@ needs:
 |---|---|---|---|
 | A new vault for an asset already bridged (a redeploy) | No | None: the manifest names the new vault and lists the old one in `replacedVaults`, which keeps verifying | The updated manifest |
 | Another asset on a supported chain | Yes | None: a new manifest | An asset entry |
-| A chain of a supported family (an Ethereum L2, Tron mainnet) | Yes | None: a manifest with that chain's id and RPC | An asset entry with the chain name |
+| A chain of a supported family (an Ethereum L2, Ethereum mainnet) | Yes | None: a manifest with that chain's id and RPC | An asset entry with the chain name |
 | A new chain family (for example Solana) | Yes | A `ChainFamilyAdapter` in `packages/bridge-plugin/src/<family>/` (chain reference, address normalization, `SourceChainRpc` and `ConstantCaller` over its node, presentation), a `SourceSigner` for its wallets, and a manifest variant in the `BridgeManifest` union | An asset folder and its wallet connectors |
 
 Every bridged asset uses the lock reason tag 1330002. A wallet registers one

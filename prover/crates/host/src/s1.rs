@@ -22,7 +22,7 @@ use bridge_return_guest::{
     BurnVerification, GuestInput, RelationWitness,
 };
 use unicity_token::api::StateId;
-use bridge_return_sdk_ext::accumulator::{ordered_insert_witnesses, NullifierTree};
+use bridge_return_sdk_ext::rsmt::NullifierTree;
 use bridge_return_sdk_ext::bridge::{
     bridge_lock_obligations_for_token_certified, decode_bridged_payment_data,
     BridgeConfig as SdkBridgeConfig, BridgeLockObligation,
@@ -224,14 +224,14 @@ pub fn build_certified_guest_input_batch(
     let tree = NullifierTree::new();
     let leaves = burns.iter().map(|burn| burn.leaf).collect::<Vec<_>>();
     let nullifiers = leaves.iter().map(|leaf| leaf.nullifier).collect::<Vec<_>>();
-    let (accumulator_witnesses, spent_root_new) = ordered_insert_witnesses(&tree, &nullifiers)
+    let (accumulator_proof, next) = tree.prove_batch(&nullifiers)
         .map_err(|err| HostError::Check(format!("accumulator witness build failed: {err:?}")))?;
     let public_values = PublicValues {
         domain_tag: domain_tag(),
         config_hash: config_hash(&config),
         trust_base_hash,
         spent_root_old: tree.root(),
-        spent_root_new,
+        spent_root_new: next.root(),
         return_root: return_root(&leaves),
         lock_ref_root: lock_ref_root(&sorted_lock_refs)
             .map_err(|err| HostError::Check(format!("lock ref root: {err:?}")))?,
@@ -254,7 +254,7 @@ pub fn build_certified_guest_input_batch(
         return_leaves: leaves,
         sorted_lock_refs,
         witness: RelationWitness {
-            accumulator_witnesses,
+            accumulator_proof,
             bridge_burns,
         },
     })
@@ -316,8 +316,7 @@ pub struct EnvelopeIntake {
 impl EnvelopeIntake {
     /// Load from a frozen deployment-config JSON (the `config` block of
     /// `deployments/<net>/<asset>.json`, or a bare config object) + a trust
-    /// base JSON. `lock_justification_tag` is the source chain's lock tag (Tron
-    /// USDT = `1330002`).
+    /// base JSON. `lock_justification_tag` is the bridge lock tag (`1330002`).
     pub fn from_json(
         deployment_json: &str,
         trust_base_json: &str,
@@ -325,8 +324,19 @@ impl EnvelopeIntake {
     ) -> Result<Self> {
         let doc: serde_json::Value = serde_json::from_str(deployment_json)
             .map_err(|e| HostError::Check(format!("deployment config json: {e}")))?;
+        crate::evm_chain_family(&doc)?;
         let c = doc.get("config").unwrap_or(&doc);
+        crate::evm_chain_family(c)?;
         let config = bridge_config_from_json(c)?;
+        let chain = config.source_chain_id.to_string();
+        let asset = hex::encode(config.asset);
+        if config.token_type != bridge_return_core::token_type("eip155", &chain, &asset)
+            || config.coin_id != bridge_return_core::coin_id("eip155", &chain, &asset)
+        {
+            return Err(HostError::Check(
+                "deployment asset identifiers must use eip155".into(),
+            ));
+        }
         let trust_base = RootTrustBase::from_json(trust_base_json)
             .map_err(|e| HostError::Check(format!("trust base json: {e}")))?;
         if let Some(pinned) = doc

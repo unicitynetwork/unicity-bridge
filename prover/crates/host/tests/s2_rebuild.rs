@@ -2,10 +2,7 @@
 //! and produce a valid next-batch transition — the operational multi-batch path.
 
 use bridge_return_host::s2::{next_batch, parse_settled_log, rebuild, SettledBatch};
-use bridge_return_sdk_ext::accumulator::{
-    insert as accumulator_insert, ordered_insert_witnesses, verify_non_member, NullifierTree,
-    EMPTY_TREE_ROOT,
-};
+use bridge_return_sdk_ext::rsmt::{batch_roots, NullifierTree, EMPTY_TREE_ROOT};
 
 fn key(mut v: u64) -> [u8; 32] {
     let mut b = [0u8; 32];
@@ -25,16 +22,16 @@ fn settled_log(groups: &[Vec<[u8; 32]>]) -> Vec<SettledBatch> {
     let mut old = EMPTY_TREE_ROOT;
     let mut out = Vec::new();
     for g in groups {
-        let (_, new) = ordered_insert_witnesses(&tree, g).unwrap();
+        for &key in g {
+            tree.insert(key).unwrap();
+        }
+        let new = tree.root();
         out.push(SettledBatch {
             nullifiers: g.clone(),
             spent_root_old: old,
             spent_root_new: new,
             txid: None,
         });
-        for n in g {
-            tree.insert(*n).unwrap();
-        }
         old = new;
     }
     out
@@ -58,7 +55,7 @@ fn rebuilds_multi_batch_and_matches_chain() {
 }
 
 #[test]
-fn next_batch_witnesses_verify_against_the_rebuilt_root() {
+fn next_batch_proof_verifies_against_the_rebuilt_root() {
     let log = settled_log(&[vec![key(1), key(2)], vec![key(3)]]);
     let acc = rebuild(&log).expect("rebuild");
 
@@ -66,14 +63,12 @@ fn next_batch_witnesses_verify_against_the_rebuilt_root() {
     let nb = next_batch(&acc, &new).expect("next batch");
     assert_eq!(nb.spent_root_old, acc.spent_root);
 
-    // Each witness verifies against the prior root, and folding the inserts
-    // reproduces spent_root_new — exactly what fulfillBatch will check on-chain.
-    let mut running = nb.spent_root_old;
-    for (n, w) in new.iter().zip(&nb.witnesses) {
-        assert!(verify_non_member(&running, n, w));
-        running = accumulator_insert(&running, n, w).expect("insert");
-    }
-    assert_eq!(running, nb.spent_root_new);
+    let mut sorted = new;
+    sorted.sort_unstable();
+    assert_eq!(
+        batch_roots(&nb.proof, &sorted),
+        Some((nb.spent_root_old, nb.spent_root_new))
+    );
 }
 
 #[test]
@@ -197,4 +192,37 @@ fn next_batch_rejects_a_double_spend() {
     let acc = rebuild(&log).expect("rebuild");
     // key(1) was already spent in batch 0.
     assert!(next_batch(&acc, &[key(1)]).is_err());
+}
+
+#[test]
+fn verified_rebuild_refuses_a_valid_prefix_missing_the_last_batch() {
+    use bridge_return_host::s2::{rebuild_verified, SettledLog};
+    let mut batches = settled_log(&[vec![key(1)], vec![key(2)]]);
+    let expected = batches.pop().unwrap().spent_root_new;
+    assert!(rebuild(&batches).is_ok());
+    assert!(rebuild_verified(&SettledLog {
+        batches,
+        on_chain_spent_root: Some(expected),
+        config_hash: None,
+        vkey: None,
+    })
+    .is_err());
+}
+
+#[test]
+fn reconstructs_many_singleton_batches_from_a_shuffled_snapshot() {
+    let mut log = settled_log(&(1..=15_000).map(|i| vec![key(i)]).collect::<Vec<_>>());
+    let expected = log.last().unwrap().spent_root_new;
+    log.reverse();
+    let acc = rebuild(&log).unwrap();
+    assert_eq!(acc.spent_count, 15_000);
+    assert_eq!(acc.spent_root, expected);
+}
+
+#[test]
+fn replay_refuses_a_repeated_release_across_distinct_transitions() {
+    let mut batches = settled_log(&[vec![key(1)], vec![key(2)]]);
+    batches[1].nullifiers = vec![key(1)];
+    let err = rebuild(&batches).unwrap_err();
+    assert!(err.to_string().contains("is spent twice"), "{err}");
 }

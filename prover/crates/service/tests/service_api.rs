@@ -718,6 +718,25 @@ async fn a_configured_service_refuses_a_raw_witness_even_one_built_for_its_deplo
 }
 
 #[test]
+fn the_intake_refuses_non_evm_deployment_identifiers() {
+    let deployment = include_str!("../../../../deployments/sepolia/sepolia-usdc.json");
+    let trust_base = include_str!("../../../../bft-trustbase.testnet2.json");
+    let mut invalid: Value = serde_json::from_str(deployment).unwrap();
+    invalid["chain_family"] = serde_json::json!("unsupported");
+    assert!(matches!(
+        EnvelopeIntake::from_json(&invalid.to_string(), trust_base, 1_330_002),
+        Err(err) if err.to_string().contains("unsupported source chain family")
+    ));
+
+    invalid.as_object_mut().unwrap().remove("chain_family");
+    invalid["config"]["token_type"] = serde_json::json!(format!("0x{}", "00".repeat(32)));
+    assert!(matches!(
+        EnvelopeIntake::from_json(&invalid.to_string(), trust_base, 1_330_002),
+        Err(err) if err.to_string().contains("identifiers must use eip155")
+    ));
+}
+
+#[test]
 fn the_intake_refuses_a_trust_base_the_deployment_does_not_pin() {
     let deployment = include_str!("../../../../deployments/sepolia/sepolia-usdc.json");
     let trust_base = include_str!("../../../../bft-trustbase.testnet2.json");
